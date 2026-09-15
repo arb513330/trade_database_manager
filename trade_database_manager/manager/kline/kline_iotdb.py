@@ -8,7 +8,7 @@ from collections.abc import Sequence
 import pandas as pd
 
 from ..typedefs import Interval
-from ..interval_base import IntervalTimeSeriesManager
+from ..interval_base_iotdb import IntervalTimeSeriesManager
 
 # Common to all instrument types.
 KLINE_COMMON_COLUMNS = [

@@ -7,18 +7,18 @@ from collections.abc import Sequence
 
 import pandas as pd
 
-from ..core.iotdb.iotmanager import IoTManager
+from ..core.timescale.timescalemanager import TimescaleManager
 
 
 class IntervalTimeSeriesManager:
-    """Manage interval timeseries data, such as K-lines in Apache IoTDB, one table per inst_type + interval.
+    """Manage interval timeseries data, such as K-lines in TimescaleDB, one table per inst_type + interval.
 
-    Table format: ``{inst_type}_{interval}`` inside the configured IoTDB database,
-    e.g. ``tradedata.FUT_1m``, ``tradedata.STK_1d``.
+    Table format: ``{inst_type}_{interval}`` inside the configured TimescaleDB schema,
+    e.g. ``tseries.FUT_1m``, ``tseries.STK_1d``.
 
     This is a singleton class. Just call ``IntervalTimeSeriesManager()`` to get the instance.
 
-    :ivar IoTManager qm: The underlying IoTDB connection manager.
+    :ivar TimescaleManager qm: The underlying TimescaleDB connection manager.
     """
 
     _instance = None
@@ -27,7 +27,7 @@ class IntervalTimeSeriesManager:
     def __new__(cls):
         if not isinstance(cls._instance, cls):
             cls._instance = super(IntervalTimeSeriesManager, cls).__new__(cls)
-            cls._qm = IoTManager()
+            cls._qm = TimescaleManager()
             cls._instance.qm = cls._qm
         return cls._instance
 
@@ -60,7 +60,7 @@ class IntervalTimeSeriesManager:
             "timestamp",
             "full_symbol",
         }, "DataFrame index must be a MultiIndex with timestamp and full_symbol"
-        if df.index.hasnans:
+        if df.index.to_frame(index=False).isna().any().any():
             raise ValueError(
                 "DataFrame index contains NaN in timestamp/full_symbol; "
                 "remove or fill missing index values before upsert"
