@@ -7,8 +7,7 @@ from .metadata_sql.metadata_sql import MetadataSql
 from .metadata_sql.metadata_sql_cb import CBMetadataSql
 from .metadata_sql.metadata_sql_fut import FutMetadataSql
 
-from .kline.kline_iotdb import KLineManager
-from .kline.kline_timescale import KLineManager as KLineTimescaleManager
+from .kline.kline_timescale import KLineManager
 
 from .interval_base import IntervalTimeSeriesManager
 
@@ -17,6 +16,5 @@ __all__ = (
     "CBMetadataSql",
     "FutMetadataSql",
     "KLineManager",
-    "KLineTimescaleManager",
     "IntervalTimeSeriesManager",
 )

@@ -3,7 +3,6 @@
 # @File    : __init__.py
 # @Purpose :
 
-from .kline_iotdb import KLineManager
-from .kline_timescale import KLineManager as KlineTimescaleManager
+from .kline_timescale import KLineManager
 
-__all__ = ["KLineManager", "KlineTimescaleManager"]
+__all__ = ["KLineManager"]
