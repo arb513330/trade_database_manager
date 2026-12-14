@@ -28,23 +28,23 @@ The type-specific information are stored in tables named `instruments_<type>` wh
 Below table shows the columns in the type-specific tables (besides the symbol | exchange | currency column):
 
 - Stock (STK)
-    
+
     | Columns     | Data Type | Description         |
     |-------------|-----------|---------------------|
     | country     | str       | Country             |
-    | state       | str       | State/Province      |                             
-    | board_type  | str       | Mainboard etc.      |                            
-    | issue_price | float     | Stock issuing price |                        
+    | state       | str       | State/Province      |
+    | board_type  | str       | Mainboard etc.      |
+    | issue_price | float     | Stock issuing price |
 
 - Future (FUT)
 
     | Columns             | Data Type          | Description                               |
-    |---------------------|--------------------|-------------------------------------------| 
-    | contract_unit       | str                | Contract unit                             | 
-    | contract_multipler  | float              | Multiplier per lot                        | 
+    |---------------------|--------------------|-------------------------------------------|
+    | contract_unit       | str                | Contract unit                             |
+    | contract_multipler  | float              | Multiplier per lot                        |
     | expiry_time         | datetime           | Contract expirison                        |
-    | delivery_date       | date               | Delivery date                             | 
-    | settlement_method   | Enum[SettleMethod] | Settlement method                         | 
+    | delivery_date       | date               | Delivery date                             |
+    | settlement_method   | Enum[SettleMethod] | Settlement method                         |
     | underlying_code     | str                | Underlying for contract                   |
     | underlying_exchange | str                | Underlying trading exchange (if tradable) |
     | underlying_type     | Enum[InstType]     | Underlying type, stock, commodity, etc.   |
@@ -52,7 +52,7 @@ Below table shows the columns in the type-specific tables (besides the symbol | 
     | margin_method       | str                | method to calculate margin                |
 
 - LOF & ETF
-   
+
     | Columns | Data Type | Description |
     |---------|-----------|-------------|
     | country | str       | Country     |
@@ -61,12 +61,12 @@ Below table shows the columns in the type-specific tables (besides the symbol | 
   There is no specifiec column for index.
 
 - Convertable Bond (CB)
-    
+
     | Columns               | Data Type | Description                                       |
     |-----------------------|-----------|---------------------------------------------------|
     | country               | str       | Country                                           |
     | state                 | str       | State/Province                                    |
-    | stock_code            | float     | Underlying stock code                             |     
+    | stock_code            | float     | Underlying stock code                             |
     | stock_exchange        | float     | Underlying stock exchange                         |
     | maturity_date         | datetime  | Bond maturity date                                |
     | issue_price           | float     | Bond issuing price                                |
@@ -82,19 +82,22 @@ Below table shows the columns in the type-specific tables (besides the symbol | 
     | adjust_terms          | str       | Terms of adjust convertion price                  |
     | adjust_type           | str       | Type of callback method                           |
 
-- Options
- 
+- Options (OPT)
+
     | Columns             | Data Type          | Description                               |
-    |---------------------|--------------------|-------------------------------------------| 
-    | strike              | float              | Option strike                             | 
-    | option_type         | Enum[OptionType]   | Option type                               | 
-    | exercise_type       | Enum[ExerciseType] | Exercise style                            | 
-    | contract_unit       | str                | Contract unit                             | 
-    | contract_multipler  | float              | Multiplier per lot                        | 
+    |---------------------|--------------------|-------------------------------------------|
+    | strike              | float              | Option strike                             |
+    | option_type         | Enum[OptionType]   | Option type                               |
+    | exercise_type       | Enum[ExerciseType] | Exercise style                            |
+    | contract_unit       | str                | Contract unit                             |
+    | contract_multipler  | float              | Multiplier per lot                        |
     | expiry_time         | datetime           | Contract expirations                      |
-    | delivery_date       | date               | Delivery date                             | 
-    | settlement_method   | Enum[SettleMethod] | Settlement method                         | 
+    | delivery_date       | date               | Delivery date                             |
+    | settlement_method   | Enum[SettleMethod] | Settlement method                         |
     | underlying_code     | str                | Underlying for contract                   |
     | underlying_exchange | str                | Underlying trading exchange (if tradable) |
     | underlying_type     | Enum[InstType]     | Underlying type, stock, commodity, etc.   |
     | margin_method       | str                | method to calculate margin                |
+
+- Commodity Spot (COMMOD)
+  There is no specifiec column for commodity spots.
