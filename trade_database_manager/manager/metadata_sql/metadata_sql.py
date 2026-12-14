@@ -74,6 +74,7 @@ TYPE_METADATA_COLUMNS = {
         "underlying_type",
         "margin_method",
     ],
+    "COMMOD": ["contract_unit", "contract_multiplier", "settlement_method"],
 }
 
 
