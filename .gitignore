@@ -139,6 +139,7 @@ cython_debug/
 
 # JetBrains
 .idea
+.vscode
 
 # qlib files
 *.pkl
