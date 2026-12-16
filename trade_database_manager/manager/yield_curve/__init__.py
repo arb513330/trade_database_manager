@@ -9,6 +9,7 @@ from .typedefs import (
     normalize_yield_values,
     validate_curve_point_frame,
 )
+from .yield_curve_timescale import YieldCurveManager
 
 __all__ = (
     "YieldUnit",
@@ -20,4 +21,5 @@ __all__ = (
     "validate_curve_point_frame",
     "normalize_local_naive",
     "normalize_yield_values",
+    "YieldCurveManager",
 )
