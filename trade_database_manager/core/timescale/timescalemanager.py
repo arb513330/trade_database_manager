@@ -49,6 +49,8 @@ class TimescaleManager:
     interpreting them with the appropriate metadata timezone.
     """
 
+    _schema = "tseries"
+
     def __init__(self):
         self._host = CONFIG.get("sqlhost", "localhost")
         self._port = CONFIG.get("sqlport", "5432")
@@ -223,6 +225,7 @@ class TimescaleManager:
         dedup_keys: list[str] = None,
         symbol_columns: list[str] = None,
         indexed_columns: list[str] = None,
+        not_null_columns: Sequence[str] = (),
     ) -> None:
         _check_identifier(table_name)
         _check_identifier(designated_timestamp)
@@ -233,6 +236,17 @@ class TimescaleManager:
             raise ValueError(f"designated_timestamp column {designated_timestamp!r} not in columns")
 
         key_cols = list(dict.fromkeys([designated_timestamp] + list(dedup_keys or [])))
+        for column in dedup_keys or []:
+            _check_identifier(column)
+        if isinstance(not_null_columns, str):
+            explicit_not_null = {not_null_columns}
+        else:
+            explicit_not_null = set(not_null_columns)
+        for column in explicit_not_null:
+            _check_identifier(column)
+            if column not in column_names:
+                raise ValueError(f"NOT NULL column {column!r} not in columns")
+        not_null_cols = set(key_cols) | explicit_not_null
         definitions = []
         for name, py_type in columns:
             _check_identifier(name)
@@ -240,7 +254,7 @@ class TimescaleManager:
                 type_sql = "TIMESTAMP WITHOUT TIME ZONE"
             else:
                 type_sql = infer_timescale_type(py_type)
-            not_null = " NOT NULL" if name in key_cols else ""
+            not_null = " NOT NULL" if name in not_null_cols else ""
             definitions.append(f'    "{name}" {type_sql}{not_null}')
 
         primary_key = ", ".join(f'"{name}"' for name in key_cols)
@@ -475,6 +489,80 @@ class TimescaleManager:
                 "sample_by in read_range_data is not supported by TimescaleManager; use sample_by() instead",
                 stacklevel=2,
             )
+        return self._read_sql(sql, params)
+
+    def read_latest_snapshot(
+        self,
+        table_name,
+        group_columns,
+        query_fields="*",
+        snapshot_filter_fields=None,
+        point_filter_fields=None,
+        as_of=None,
+        timestamp_column="timestamp",
+        timezone=None,
+    ) -> pd.DataFrame:
+        """Read the latest observation per group, then apply point-level filters."""
+        self._ensure_environment()
+        _check_identifier(table_name)
+        _check_identifier(timestamp_column)
+
+        if isinstance(group_columns, str):
+            groups = [group_columns]
+        else:
+            groups = list(group_columns)
+        if not groups:
+            raise ValueError("group_columns must not be empty")
+        for column in groups:
+            _check_identifier(column)
+
+        snapshot_params = {}
+        snapshot_where, snapshot_params = self._build_where(
+            snapshot_filter_fields, params=snapshot_params
+        )
+        if as_of is not None:
+            key = f"p{len(snapshot_params)}"
+            snapshot_params[key] = self._normalize_scalar(as_of)
+            as_of_clause = f"{self._col(timestamp_column)} <= :{key}"
+            snapshot_where = " AND ".join(part for part in (snapshot_where, as_of_clause) if part)
+
+        group_sql = ", ".join(self._col(column) for column in groups)
+        timestamp_ref = self._col(timestamp_column)
+        sql = (
+            "WITH latest_observation AS (\n"
+            f"    SELECT {group_sql}, MAX({timestamp_ref}) AS latest_timestamp\n"
+            f"    FROM {self._q(table_name)}"
+        )
+        if snapshot_where:
+            sql += f"\n    WHERE {snapshot_where}"
+        sql += f"\n    GROUP BY {group_sql}\n)"
+
+        point_params = {}
+        point_where, point_params = self._build_where(
+            point_filter_fields, prefix="points", params=point_params
+        )
+        fields = self._select_fields(query_fields, prefix="points")
+        sql += (
+            f"\nSELECT {fields}\n"
+            f"FROM {self._q(table_name)} points\n"
+            "INNER JOIN latest_observation latest\n"
+            "  ON " + " AND ".join(
+                f'latest."{column}" = points."{column}"' for column in groups
+            )
+            + f' AND latest."latest_timestamp" = points.{timestamp_ref}'
+        )
+        if point_where:
+            sql += f"\nWHERE {point_where}"
+
+        params = dict(snapshot_params)
+        offset = len(params)
+        for point_key, value in point_params.items():
+            new_key = f"p{offset}"
+            offset += 1
+            params[new_key] = value
+            point_where = point_where.replace(f":{point_key}", f":{new_key}")
+        if point_where:
+            sql = sql.rsplit("\nWHERE ", 1)[0] + f"\nWHERE {point_where}"
         return self._read_sql(sql, params)
 
     def _resolve_cross_table_columns(self, query_fields, table_name: str):
