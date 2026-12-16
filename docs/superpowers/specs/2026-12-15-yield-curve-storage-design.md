@@ -167,11 +167,9 @@ store the actual maturity date in a future additive column/table.
 
 ### Values and timestamps
 
-- Store rates as decimal values, for example 4.25% is stored as `0.0425`.
-  `YieldUnit` is explicit at the write boundary. `DECIMAL` is the default;
-  callers may explicitly pass `PERCENT` and the manager will divide by 100.
-  Ambiguous decimal values with an absolute value greater than 1 are rejected
-  to prevent accidental storage of `4.25`.
+- Store rates exactly as the caller supplies them in decimal form, for example
+  4.25% is supplied and stored as `0.0425`. The manager validates that values
+  are numeric and non-null but performs no unit conversion or range restriction.
 - Store timestamps as `TIMESTAMP WITHOUT TIME ZONE`, matching the current
   TimescaleDB manager. `observed_at` must be interpreted using the metadata
   curve's `timezone`.
@@ -209,7 +207,6 @@ trade_database_manager/
 
 `manager/yield_curve/typedefs.py` defines typed input contracts:
 
-- `YieldUnit` (`DECIMAL`, `PERCENT`)
 - `CurveType`
 - `IssuerType`
 - `ObservationQuality`
@@ -246,7 +243,6 @@ class YieldCurveManager:
         df: pd.DataFrame,
         *,
         source: str | None = None,
-        unit: YieldUnit = YieldUnit.DECIMAL,
     ) -> int: ...
 
     def read_range(

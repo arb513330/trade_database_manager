@@ -12,11 +12,6 @@ class _UpperStrEnum(str, Enum):  # noqa: UP042
         return None
 
 
-class YieldUnit(str, Enum):  # noqa: UP042
-    DECIMAL = "DECIMAL"
-    PERCENT = "PERCENT"
-
-
 class CurveType(str, Enum):  # noqa: UP042
     PAR = "PAR"
     ZERO = "ZERO"
@@ -118,26 +113,12 @@ def normalize_local_naive(value):
     return value
 
 
-def normalize_yield_values(values, unit: YieldUnit) -> pd.Series:
+def normalize_yield_values(values) -> pd.Series:
     series = values.copy() if isinstance(values, pd.Series) else pd.Series(values)
     numeric = pd.to_numeric(series, errors="coerce")
     if numeric.isna().any():
-        raise ValueError("yield values must not be null")
-
-    if not isinstance(unit, YieldUnit):
-        try:
-            unit = YieldUnit(str(unit).strip().upper())
-        except (ValueError, AttributeError) as exc:
-            raise ValueError("invalid YieldUnit") from exc
-
-    if unit == YieldUnit.PERCENT:
-        normalized = numeric / 100
-    else:
-        normalized = numeric.copy()
-
-    if (normalized.abs() > 1).any():
-        raise ValueError("yield values must be decimal values with absolute value at most 1")
-    return normalized
+        raise ValueError("yield values must be numeric and not null")
+    return numeric
 
 
 def validate_curve_point_frame(df: pd.DataFrame) -> pd.DataFrame:

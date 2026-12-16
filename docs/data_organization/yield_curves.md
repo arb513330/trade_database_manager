@@ -9,7 +9,8 @@ Yield-curve storage uses three tables:
 
 ## Conventions
 
-- **Yield value unit**: stored as decimal, e.g. **4.25% => `0.0425`**.
+- **Yield value unit**: callers provide the correct decimal value and the
+  manager stores it unchanged, e.g. **4.25% is supplied and stored as `0.0425`**.
 - **Timestamp semantics**: `observed_at` and `ingested_at` are local wall-clock
   `TIMESTAMP WITHOUT TIME ZONE` values (naive timestamps). A timezone-aware
   observation is accepted only when its named timezone exactly matches the
@@ -32,7 +33,7 @@ Yield-curve storage uses three tables:
 import pandas as pd
 
 from trade_database_manager.manager import YieldCurveManager
-from trade_database_manager.manager.yield_curve import CurveType, IssuerType, YieldCurveDefinition, YieldUnit
+from trade_database_manager.manager.yield_curve import CurveType, IssuerType, YieldCurveDefinition
 
 manager = YieldCurveManager()
 manager.initialize()
@@ -54,11 +55,10 @@ manager.upsert_points(
     "US_TREASURY_PAR",
     pd.DataFrame(
         [
-            {"observed_at": "2026-12-15 16:00:00", "tenor_code": "2Y", "yield_value": 4.12},
-            {"observed_at": "2026-12-15 16:00:00", "tenor_code": "10Y", "yield_value": 4.25},
+            {"observed_at": "2026-12-15 16:00:00", "tenor_code": "2Y", "yield_value": 0.0412},
+            {"observed_at": "2026-12-15 16:00:00", "tenor_code": "10Y", "yield_value": 0.0425},
         ]
     ),
-    unit=YieldUnit.PERCENT,
 )
 
 latest = manager.read_latest("US_TREASURY_PAR")

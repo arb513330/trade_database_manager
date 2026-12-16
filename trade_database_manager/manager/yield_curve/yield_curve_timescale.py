@@ -13,7 +13,6 @@ from ...core.timescale.timescalemanager import TimescaleManager
 from .typedefs import (
     ObservationQuality,
     YieldCurveDefinition,
-    YieldUnit,
     _required_text,
     normalize_local_naive,
     normalize_yield_values,
@@ -422,14 +421,13 @@ class YieldCurveManager:
         df: pd.DataFrame,
         *,
         source: str | None = None,
-        unit: YieldUnit = YieldUnit.DECIMAL,
     ) -> int:
         curve_id, default_source, curve_timezone = self._resolve_curve_reference(curve)
         canonical = validate_curve_point_frame(df)
         normalized = canonical.copy()
         normalized["curve_id"] = curve_id
         normalized["tenor_code"] = normalized["tenor_code"].map(lambda value: _required_text(value, "tenor_code").upper())
-        normalized["yield_value"] = normalize_yield_values(normalized["yield_value"], unit)
+        normalized["yield_value"] = normalize_yield_values(normalized["yield_value"])
         normalized["observed_at"] = normalized["observed_at"].map(
             lambda value: self._normalize_observation_time(value, curve_timezone)
         )

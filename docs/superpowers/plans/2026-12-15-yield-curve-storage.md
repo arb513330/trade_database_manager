@@ -24,7 +24,7 @@
 - A missing `source` must resolve from one curve definition for every requested curve, and must fail clearly if definitions differ rather than combining providers.
 - A tenor filter on `read_latest()` must be applied after choosing each curve's latest observation timestamp; otherwise a missing node can pull old data into the snapshot.
 - Duplicate writes with the same point key must update the value and `ingested_at` without creating a second row.
-- Decimal values and `YieldUnit` must be validated at the API boundary; default decimal input rejects `abs(value) > 1`, while an explicit `PERCENT` input is divided by 100.
+- Decimal yield values are assumed correct, validated as numeric/non-null, and stored unchanged. There is no unit conversion or range restriction.
 - All tests must leave existing database content unchanged. Database integration tests may run only against a disposable test database explicitly supplied for that purpose.
 - Timezone conversion must preserve the wall-clock observation semantics stored with the curve while still returning a predictable indexed Pandas result.
 
@@ -50,7 +50,7 @@
 
 **Interfaces:**
 - Consumes: Python/Pandas types only.
-- Produces: `YieldUnit`, `CurveType`, `IssuerType`, `ObservationQuality`, `YieldCurveDefinition`, `YieldCurveNode`, `validate_curve_point_frame(df)`, `normalize_local_naive(value)`, and `normalize_yield_values(values, unit)`.
+- Produces: `CurveType`, `IssuerType`, `ObservationQuality`, `YieldCurveDefinition`, `YieldCurveNode`, `validate_curve_point_frame(df)`, `normalize_local_naive(value)`, and `normalize_yield_values(values)`.
 
 - [ ] **Step 1: Write tests for the public domain contracts**
 
@@ -70,10 +70,8 @@ def test_curve_definition_requires_dimensions():
 
 
 def test_normalize_yield_values_uses_decimal_storage():
-    values = pd.Series([4.25, 3.5])
-    assert normalize_yield_values(values, YieldUnit.PERCENT).tolist() == [0.0425, 0.035]
-    with pytest.raises(ValueError, match="decimal"):
-        normalize_yield_values(values, YieldUnit.DECIMAL)
+    values = pd.Series([4.25, 0.0425, -1.5])
+    assert normalize_yield_values(values).tolist() == [4.25, 0.0425, -1.5]
 
 
 def test_validate_curve_point_frame_requires_canonical_columns():
@@ -89,7 +87,7 @@ Expected: FAIL during import because `trade_database_manager.manager.yield_curve
 
 - [ ] **Step 3: Implement the contracts in `typedefs.py`**
 
-Implement the exact produced types and functions. Use frozen dataclasses for definition/node values, `str, Enum` for constrained labels, uppercase/strip normalization in `__post_init__`, and validation that country/currency codes have the documented lengths. `YieldUnit` contains `DECIMAL` and `PERCENT`. `normalize_yield_values()` leaves decimal values unchanged only when every absolute value is at most `1`; it divides explicit percent values by `100` and permits the resulting decimal range. `validate_curve_point_frame()` requires `observed_at`, `tenor_code`, and `yield_value`, rejects null key/value cells, and returns a copy. `normalize_local_naive()` removes a timezone without converting the wall-clock value.
+Implement the exact produced types and functions. Use frozen dataclasses for definition/node values, `str, Enum` for constrained labels, uppercase/strip normalization in `__post_init__`, and validation that country/currency codes have the documented lengths. `normalize_yield_values()` validates numeric/non-null input and returns the supplied decimal values unchanged. `validate_curve_point_frame()` requires `observed_at`, `tenor_code`, and `yield_value`, rejects null key/value cells, and returns a copy. `normalize_local_naive()` removes a timezone without converting the wall-clock value.
 
 - [ ] **Step 4: Run the domain tests**
 
@@ -290,7 +288,7 @@ git commit -m "feat: add yield curve metadata schema" -m "Co-authored-by: Copilo
 
 **Interfaces:**
 - Consumes: Task 1 `validate_curve_point_frame()` and Task 3 `YieldCurveManager` metadata/source resolution.
-- Produces: `YieldCurveManager.upsert_points(curve: int | str, df: pd.DataFrame, *, source: str | None = None, unit: YieldUnit = YieldUnit.DECIMAL) -> int`
+- Produces: `YieldCurveManager.upsert_points(curve: int | str, df: pd.DataFrame, *, source: str | None = None) -> int`
 
 - [ ] **Step 1: Write failing upsert tests**
 
@@ -313,7 +311,7 @@ def test_upsert_points_uses_definition_source_and_adds_ingestion_time(yield_curv
 
 def test_upsert_points_converts_explicit_percent_input(yield_curve_manager, fake_timescale):
     points = valid_points(yield_value=4.25)
-    yield_curve_manager.upsert_points("US_TREASURY_PAR", points, unit=YieldUnit.PERCENT)
+    yield_curve_    manager.upsert_points("US_TREASURY_PAR", points)
     assert fake_timescale.inserted["yield_curve_points"].loc[0, "yield_value"] == 0.0425
 
 
@@ -330,7 +328,7 @@ Expected: FAIL because `upsert_points` is not implemented.
 
 - [ ] **Step 3: Implement point normalization and insertion**
 
-Resolve the curve and default source once, validate the canonical point columns, normalize `observed_at` and `ingested_at` as local-naive wall-clock values, normalize `yield_value` with the explicit `YieldUnit`, preserve optional `tenor_days` and `quality`, and call:
+Resolve the curve and default source once, validate the canonical point columns, normalize `observed_at` and `ingested_at` as local-naive wall-clock values, validate `yield_value` as numeric/non-null without changing it, preserve optional `tenor_days` and `quality`, and call:
 
 ```python
 self._timescale.insert(
@@ -341,7 +339,7 @@ self._timescale.insert(
 )
 ```
 
-The conversion happens only through `normalize_yield_values()`: explicit `PERCENT` input is divided by 100, while default `DECIMAL` input is stored unchanged and values above `1` are rejected.
+`normalize_yield_values()` validates the supplied decimals as numeric/non-null and stores them unchanged.
 
 - [ ] **Step 4: Run the point tests**
 
