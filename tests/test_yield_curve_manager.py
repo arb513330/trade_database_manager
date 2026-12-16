@@ -90,6 +90,13 @@ class _FakeTimescaleManager:
 
         self.create_table = MagicMock()
         self.ensure_index = MagicMock()
+        self.inserted = {}
+        self.last_insert_kwargs = {}
+
+    def insert(self, table_name, df, **kwargs):
+        self.inserted[table_name] = df.copy()
+        self.last_insert_kwargs[table_name] = kwargs
+        return len(df)
 
 
 @pytest.fixture
@@ -246,6 +253,60 @@ def test_upsert_nodes_resolves_curve_code(yield_curve_manager):
     assert inserted == 2
     assert len(fake_sql.read_data_calls) == 1
     assert fake_sql.read_data_calls[0]["filter_fields"] == {"code": ["US_TREASURY_PAR"]}
+
+
+def valid_points(**overrides):
+    base = {
+        "observed_at": pd.Timestamp("2026-12-15 16:00"),
+        "tenor_code": "5Y",
+        "tenor_days": 1825,
+        "yield_value": 0.0425,
+    }
+    base.update(overrides)
+    return pd.DataFrame([base])
+
+
+def test_upsert_points_uses_definition_source_and_adds_ingestion_time(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+    points = valid_points()
+
+    assert manager.upsert_points("US_TREASURY_PAR", points) == 1
+    inserted = fake_timescale.inserted["yield_curve_points"]
+    assert inserted.loc[0, "source"] == "provider_a"
+    assert inserted.loc[0, "curve_id"] == 7
+    assert inserted.loc[0, "yield_value"] == 0.0425
+    assert pd.isna(inserted.loc[0, "ingested_at"].tz)
+    assert fake_timescale.last_insert_kwargs["yield_curve_points"] == {
+        "designated_timestamp": "observed_at",
+        "symbol_columns": ["curve_id", "tenor_code", "source"],
+    }
+
+
+def test_upsert_points_converts_explicit_percent_input(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+
+    manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=4.25), unit=YieldUnit.PERCENT)
+
+    assert fake_timescale.inserted["yield_curve_points"].loc[0, "yield_value"] == 0.0425
+
+
+def test_upsert_points_rejects_ambiguous_decimal_input(yield_curve_manager):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+
+    with pytest.raises(ValueError, match="decimal"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=4.25))
+
+
+def test_upsert_points_accepts_explicit_source_override(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+
+    manager.upsert_points("US_TREASURY_PAR", valid_points(), source="provider_override")
+
+    assert fake_timescale.inserted["yield_curve_points"].loc[0, "source"] == "provider_override"
 
 
 def test_create_curve_reraises_non_unique_integrity_error(yield_curve_manager, curve_definition):
