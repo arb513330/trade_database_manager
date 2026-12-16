@@ -14,3 +14,20 @@
 - Added optional `not_null_columns` table-creation support.
 - Added strict `read_latest_snapshot` with separate snapshot and point filter parameter stages.
 - Added focused snapshot SQL-shape and NOT NULL tests.
+
+## Fix Round 1
+
+### Changes
+- Replaced cross-stage placeholder renaming in `read_latest_snapshot` with separate `s` and `q` parameter namespaces.
+- Removed `str.replace` rewriting of generated filter tokens.
+- Added a regression test with 12 snapshot values and 12 point values, covering double-digit placeholder indexes and asserting SQL tokens and parameter values are unique and correct.
+
+### Command
+```text
+python -m pytest tests/test_timescalemanager_latest_snapshot.py -q
+```
+
+### Exact output
+```text
+F:\Applications\inkscape\bin\python.exe: No module named pytest
+```
