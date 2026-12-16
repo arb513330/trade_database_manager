@@ -10,7 +10,6 @@ from trade_database_manager.manager.yield_curve.typedefs import (
     ObservationQuality,
     YieldCurveNode,
     YieldCurveDefinition,
-    YieldUnit,
     normalize_local_naive,
     normalize_yield_values,
     validate_curve_point_frame,
@@ -214,18 +213,12 @@ def test_curve_node_rejects_missing_tenor(value):
 
 
 def test_normalize_yield_values_uses_decimal_storage():
-    values = pd.Series([4.25, 3.5])
-    assert normalize_yield_values(values, YieldUnit.PERCENT).tolist() == [0.0425, 0.035]
-    with pytest.raises(ValueError, match="decimal"):
-        normalize_yield_values(values, YieldUnit.DECIMAL)
+    values = pd.Series([4.25, 0.0425, -1.5])
+    assert normalize_yield_values(values).tolist() == [4.25, 0.0425, -1.5]
 
 
-def test_yield_value_unit_limits_apply_symmetrically():
-    assert normalize_yield_values([-1, 1], YieldUnit.DECIMAL).tolist() == [-1, 1]
-    assert normalize_yield_values([-100, 100], YieldUnit.PERCENT).tolist() == [-1, 1]
-    for value in [-1.01, 1.01]:
-        with pytest.raises(ValueError, match="decimal"):
-            normalize_yield_values([value], YieldUnit.DECIMAL)
+def test_decimal_yield_values_have_no_range_restriction():
+    assert normalize_yield_values([-100, -1, 0, 1, 100]).tolist() == [-100, -1, 0, 1, 100]
 
 
 def test_validate_curve_point_frame_requires_canonical_columns():
@@ -363,21 +356,21 @@ def test_upsert_points_uses_definition_source_and_adds_ingestion_time(yield_curv
     }
 
 
-def test_upsert_points_converts_explicit_percent_input(yield_curve_manager):
+def test_upsert_points_stores_supplied_decimal_unchanged(yield_curve_manager):
     manager, fake_sql, fake_timescale = yield_curve_manager
     fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
 
-    manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=4.25), unit=YieldUnit.PERCENT)
+    manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=4.25))
 
-    assert fake_timescale.inserted["yield_curve_points"].loc[0, "yield_value"] == 0.0425
+    assert fake_timescale.inserted["yield_curve_points"].loc[0, "yield_value"] == 4.25
 
 
-def test_upsert_points_rejects_ambiguous_decimal_input(yield_curve_manager):
+def test_upsert_points_rejects_non_numeric_decimal_input(yield_curve_manager):
     manager, fake_sql, _ = yield_curve_manager
     fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
 
-    with pytest.raises(ValueError, match="decimal"):
-        manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=4.25))
+    with pytest.raises(ValueError, match="numeric"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value="not-a-rate"))
 
 
 def test_upsert_points_accepts_explicit_source_override(yield_curve_manager):

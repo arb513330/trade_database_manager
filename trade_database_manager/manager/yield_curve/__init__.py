@@ -4,7 +4,6 @@ from .typedefs import (
     ObservationQuality,
     YieldCurveDefinition,
     YieldCurveNode,
-    YieldUnit,
     normalize_local_naive,
     normalize_yield_values,
     validate_curve_point_frame,
@@ -12,7 +11,6 @@ from .typedefs import (
 from .yield_curve_timescale import YieldCurveManager
 
 __all__ = (
-    "YieldUnit",
     "CurveType",
     "IssuerType",
     "ObservationQuality",
