@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pandas as pd
-from sqlalchemy import MetaData, Table, text
+from sqlalchemy import BIGINT, BOOLEAN, CHAR, DATE, TEXT, TIMESTAMP, Column, MetaData, Table, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
@@ -128,6 +128,30 @@ class YieldCurveManager:
     def _invalidate_curve_cache(self) -> None:
         self._curve_id_cache.clear()
 
+    @staticmethod
+    def _yield_curves_table() -> Table:
+        return Table(
+            "yield_curves",
+            MetaData(),
+            Column("curve_id", BIGINT),
+            Column("code", TEXT),
+            Column("name", TEXT),
+            Column("country_code", CHAR(2)),
+            Column("issuer_type", TEXT),
+            Column("credit_rating", TEXT),
+            Column("currency", CHAR(3)),
+            Column("curve_type", TEXT),
+            Column("compounding", TEXT),
+            Column("day_count", TEXT),
+            Column("source", TEXT),
+            Column("timezone", TEXT),
+            Column("effective_from", DATE),
+            Column("effective_to", DATE),
+            Column("is_active", BOOLEAN),
+            Column("created_at", TIMESTAMP(timezone=False)),
+            Column("updated_at", TIMESTAMP(timezone=False)),
+        )
+
     def create_curve(self, definition: YieldCurveDefinition) -> int:
         values = self._curve_values(definition)
         try:
@@ -157,8 +181,8 @@ class YieldCurveManager:
 
     def upsert_curve(self, definition: YieldCurveDefinition) -> int:
         values = self._curve_values(definition)
+        table = self._yield_curves_table()
         with self._sm.engine.begin() as conn:
-            table = Table("yield_curves", MetaData(), autoload_with=conn)
             insert_stmt = pg_insert(table).values(**values)
             update_values = {k: v for k, v in values.items() if k != "code"} | {"updated_at": text("localtimestamp")}
             stmt = (
