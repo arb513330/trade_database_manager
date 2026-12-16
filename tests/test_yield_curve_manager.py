@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 import numpy as np
 from sqlalchemy.exc import IntegrityError
+from zoneinfo import ZoneInfo
 
 from trade_database_manager.manager.yield_curve.typedefs import (
     CurveType,
@@ -101,6 +102,8 @@ class _FakeTimescaleManager:
         self.last_insert_kwargs = {}
         self.insert_calls = []
         self.range_filter_fields = None
+        self.range_query_fields = None
+        self.range_bounds = None
         self.latest_snapshot_call = None
         self.read_range_return = pd.DataFrame(
             [{"observed_at": pd.Timestamp("2026-12-15 16:00"), "curve_id": 7, "tenor_code": "5Y", "yield_value": 0.0425}]
@@ -127,6 +130,8 @@ class _FakeTimescaleManager:
         timezone=None,
     ):
         self.range_filter_fields = filter_fields
+        self.range_query_fields = query_fields
+        self.range_bounds = (start_time, end_time)
         return self.read_range_return.copy()
 
     def read_latest_snapshot(
@@ -195,11 +200,32 @@ def test_curve_definition_requires_dimensions():
     assert definition.code == "US_TREASURY_PAR"
 
 
+@pytest.mark.parametrize("field", ["code", "name", "country_code", "currency", "source", "timezone"])
+@pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])
+def test_curve_definition_rejects_missing_required_text(curve_definition, field, value):
+    with pytest.raises(ValueError, match=field):
+        YieldCurveDefinition(**{**curve_definition.__dict__, field: value})
+
+
+@pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])
+def test_curve_node_rejects_missing_tenor(value):
+    with pytest.raises(ValueError, match="tenor_code"):
+        YieldCurveNode(node_order=0, tenor_code=value)
+
+
 def test_normalize_yield_values_uses_decimal_storage():
     values = pd.Series([4.25, 3.5])
     assert normalize_yield_values(values, YieldUnit.PERCENT).tolist() == [0.0425, 0.035]
     with pytest.raises(ValueError, match="decimal"):
         normalize_yield_values(values, YieldUnit.DECIMAL)
+
+
+def test_yield_value_unit_limits_apply_symmetrically():
+    assert normalize_yield_values([-1, 1], YieldUnit.DECIMAL).tolist() == [-1, 1]
+    assert normalize_yield_values([-100, 100], YieldUnit.PERCENT).tolist() == [-1, 1]
+    for value in [-1.01, 1.01]:
+        with pytest.raises(ValueError, match="decimal"):
+            normalize_yield_values([value], YieldUnit.DECIMAL)
 
 
 def test_validate_curve_point_frame_requires_canonical_columns():
@@ -381,15 +407,95 @@ def test_upsert_points_rejects_missing_definition_source_values(yield_curve_mana
         manager.upsert_points("US_TREASURY_PAR", valid_points())
 
 
-def test_upsert_points_converts_aware_observed_at_to_local_naive(yield_curve_manager):
+def test_upsert_points_converts_same_zone_observed_at_to_local_naive(yield_curve_manager):
     manager, fake_sql, fake_timescale = yield_curve_manager
-    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+    fake_sql.read_data_return = _curve_records_with_source()
 
-    manager.upsert_points("US_TREASURY_PAR", valid_points(observed_at=pd.Timestamp("2026-12-15 16:00:00", tz="Asia/Shanghai")))
+    manager.upsert_points("US_TREASURY_PAR", valid_points(observed_at=pd.Timestamp("2026-12-15 16:00:00", tz="America/New_York")))
 
     observed_at = fake_timescale.inserted["yield_curve_points"].loc[0, "observed_at"]
     assert observed_at.tzinfo is None
     assert str(observed_at) == "2026-12-15 16:00:00"
+
+
+@pytest.mark.parametrize("observed_at", [
+    pd.Timestamp("2026-12-15 16:00:00", tz="Asia/Shanghai"),
+    pd.Timestamp("2026-12-15 16:00:00", tz="America/Toronto"),
+    "2026-12-15T16:00:00+00:00",
+])
+def test_upsert_points_rejects_other_zone_observations(yield_curve_manager, observed_at):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    with pytest.raises(ValueError, match="timezone"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points(observed_at=observed_at))
+    assert not fake_timescale.insert_calls
+
+
+def test_upsert_points_accepts_mixed_same_zone_and_naive_observations(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    points = pd.DataFrame([
+        {"observed_at": pd.Timestamp("2026-07-15 16:00", tz=ZoneInfo("America/New_York")),
+         "tenor_code": "1Y", "yield_value": 0.03},
+        {"observed_at": "2026-12-15 16:00", "tenor_code": "5Y", "yield_value": 0.04},
+    ])
+    manager.upsert_points("US_TREASURY_PAR", points)
+    observed = fake_timescale.inserted["yield_curve_points"]["observed_at"]
+    assert observed.tolist() == [pd.Timestamp("2026-07-15 16:00"), pd.Timestamp("2026-12-15 16:00")]
+    assert observed.dt.tz is None
+
+
+def test_upsert_points_requires_zone_metadata_for_aware_observations(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+    with pytest.raises(ValueError, match="timezone"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points(observed_at=pd.Timestamp("2026-12-15", tz="UTC")))
+    assert not fake_timescale.insert_calls
+
+
+@pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])
+def test_upsert_nodes_rejects_missing_tenor(yield_curve_manager, value):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    with pytest.raises(ValueError, match="tenor_code"):
+        manager.upsert_nodes("US_TREASURY_PAR", pd.DataFrame([{"node_order": 0, "tenor_code": value}]))
+    assert not fake_sql.insert_calls
+
+
+@pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])
+def test_upsert_points_rejects_missing_tenor(yield_curve_manager, value):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    with pytest.raises(ValueError, match="tenor_code"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points(tenor_code=value))
+    assert not fake_timescale.insert_calls
+
+
+def test_upsert_points_deduplicates_normalized_keys_keeping_last(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    points = pd.DataFrame([
+        {"observed_at": "2026-12-15 16:00", "tenor_code": " 5y", "yield_value": 0.0425, "tenor_days": 1800},
+        {"observed_at": "2026-12-15 16:00:00", "tenor_code": "1Y", "yield_value": 0.03, "tenor_days": 365},
+        {"observed_at": pd.Timestamp("2026-12-15 16:00"), "tenor_code": "5Y", "yield_value": 0.041, "tenor_days": 1825},
+    ])
+    assert manager.upsert_points("US_TREASURY_PAR", points) == 2
+    inserted = fake_timescale.inserted["yield_curve_points"].set_index("tenor_code")
+    assert inserted.loc["5Y", "yield_value"] == 0.041
+    assert inserted.loc["5Y", "tenor_days"] == 1825
+    assert inserted.loc["1Y", "yield_value"] == 0.03
+
+
+def test_upsert_points_accepts_quality_enum_in_object_column(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    points = pd.concat([valid_points(), valid_points(tenor_code="1Y"), valid_points(tenor_code="2Y")], ignore_index=True)
+    points["quality"] = pd.Series([ObservationQuality.ACTUAL, " estimated ", None], dtype=object)
+    assert isinstance(points.loc[0, "quality"], ObservationQuality)
+    manager.upsert_points("US_TREASURY_PAR", points)
+    quality = fake_timescale.inserted["yield_curve_points"]["quality"].tolist()
+    assert quality[:2] == ["ACTUAL", "ESTIMATED"]
+    assert pd.isna(quality[2])
 
 
 def test_upsert_points_repeated_same_key_writes_keep_upsert_contract(yield_curve_manager):
@@ -520,3 +626,58 @@ def test_read_range_empty_result_preserves_value_columns(yield_curve_manager):
     assert result.empty
     assert list(result.index.names) == ["observed_at", "curve_code", "tenor_code"]
     assert list(result.columns) == ["yield_value", "source", "quality"]
+
+
+@pytest.mark.parametrize("method,argument", [
+    ("read_range", "start_time"), ("read_range", "end_time"), ("read_latest", "as_of")
+])
+@pytest.mark.parametrize("bound", [
+    pd.Timestamp("2026-12-15", tz="America/New_York"), "2026-12-15T16:00:00+08:00"
+])
+def test_read_rejects_aware_time_bounds(yield_curve_manager, method, argument, bound):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    with pytest.raises(ValueError, match="timezone-naive"):
+        getattr(manager, method)("US_TREASURY_PAR", **{argument: bound})
+    assert fake_timescale.range_filter_fields is None
+    assert fake_timescale.latest_snapshot_call is None
+
+
+def test_read_passes_naive_bounds_unchanged(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    start = pd.Timestamp("2026-12-15 09:00")
+    end = pd.Timestamp("2026-12-15 16:00")
+    manager.read_range("US_TREASURY_PAR", start_time=start, end_time=end)
+    manager.read_latest("US_TREASURY_PAR", as_of=end)
+    assert fake_timescale.range_bounds == (start, end)
+    assert fake_timescale.latest_snapshot_call["as_of"] == end
+
+
+@pytest.mark.parametrize("method", ["read_range", "read_latest"])
+def test_read_empty_tenors_matches_no_points(yield_curve_manager, method):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    getattr(manager, method)("US_TREASURY_PAR", tenors=[])
+    filters = (fake_timescale.range_filter_fields if method == "read_range"
+               else fake_timescale.latest_snapshot_call["point_filter_fields"])
+    assert filters["tenor_code"] == []
+
+
+@pytest.mark.parametrize("method", ["read_range", "read_latest"])
+def test_reads_request_and_return_all_point_metadata(yield_curve_manager, method):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    frame = pd.DataFrame([{
+        "observed_at": pd.Timestamp("2026-12-15 16:00"), "curve_id": 7, "tenor_code": "5Y",
+        "tenor_days": 1825, "yield_value": 0.0425, "source": "provider_a", "quality": "ACTUAL",
+        "ingested_at": pd.Timestamp("2026-12-15 16:01"),
+    }])
+    fake_timescale.read_range_return = frame
+    fake_timescale.read_latest_return = frame
+    result = getattr(manager, method)("US_TREASURY_PAR")
+    fields = (fake_timescale.range_query_fields if method == "read_range"
+              else fake_timescale.latest_snapshot_call["query_fields"])
+    assert set(fields) == set(frame.columns)
+    assert result.iloc[0]["tenor_days"] == 1825
+    assert result.iloc[0]["ingested_at"] == pd.Timestamp("2026-12-15 16:01")

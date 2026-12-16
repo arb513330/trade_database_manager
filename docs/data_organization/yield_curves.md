@@ -11,14 +11,20 @@ Yield-curve storage uses three tables:
 
 - **Yield value unit**: stored as decimal, e.g. **4.25% => `0.0425`**.
 - **Timestamp semantics**: `observed_at` and `ingested_at` are local wall-clock
-  `TIMESTAMP WITHOUT TIME ZONE` values (naive timestamps).
+  `TIMESTAMP WITHOUT TIME ZONE` values (naive timestamps). A timezone-aware
+  observation is accepted only when its named timezone exactly matches the
+  curve definition; the timezone is removed without converting the clock time.
+  Range bounds and `as_of` must be timezone-naive local times.
 - **Source fallback**: if `upsert_points(..., source=None)`, the manager uses the
   curve definition's `source`. If an explicit source is provided, it overrides the
   default for that write.
 - **Correction behavior**: republishing the same key
   `(observed_at, curve_id, tenor_code, source)` replaces prior values via upsert.
+  Within one batch, the last point with a given normalized key wins.
 - **Strict snapshots**: `read_latest(..., snapshot_mode="strict")` returns points from
   one latest `observed_at` per curve (and filters tenors after selecting that timestamp).
+  Omit `tenors` to include all tenors; an empty sequence matches none. Reads
+  include `tenor_days` and `ingested_at` alongside the other point metadata.
 
 ## Example 1: US Treasury par curve
 
@@ -78,7 +84,7 @@ manager.upsert_curve(
         issuer_type=IssuerType.CORPORATE,
         credit_rating="AAA",
         currency="CNY",
-        curve_type=CurveType.SPOT,
+        curve_type=CurveType.ZERO,
         source="CREDITCHINA",
         timezone="Asia/Shanghai",
     )

@@ -14,10 +14,16 @@ from .typedefs import (
     ObservationQuality,
     YieldCurveDefinition,
     YieldUnit,
+    _required_text,
     normalize_local_naive,
     normalize_yield_values,
     validate_curve_point_frame,
 )
+
+_POINT_COLUMNS = [
+    "observed_at", "curve_id", "tenor_code", "tenor_days",
+    "yield_value", "source", "quality", "ingested_at",
+]
 
 
 class YieldCurveManager:
@@ -234,7 +240,7 @@ class YieldCurveManager:
             if payload.index.name != "tenor_code":
                 raise ValueError("nodes must include tenor_code column or index")
             payload = payload.reset_index()
-        payload["tenor_code"] = payload["tenor_code"].astype(str).str.strip().str.upper()
+        payload["tenor_code"] = payload["tenor_code"].map(lambda value: _required_text(value, "tenor_code").upper())
         payload["curve_id"] = curve_id
 
         columns = ["curve_id", "node_order", "tenor_code", "tenor_days", "tenor_months"]
@@ -242,22 +248,22 @@ class YieldCurveManager:
         payload = payload.set_index(["curve_id", "tenor_code"])
         return self._sm.insert("yield_curve_nodes", payload, upsert=True)
 
-    def _resolve_curve_reference(self, curve: int | str) -> tuple[int, str | None]:
+    def _resolve_curve_reference(self, curve: int | str) -> tuple[int, str | None, str | None]:
         if isinstance(curve, int):
             frame = self._sm.read_data(
                 "yield_curves",
-                query_fields=["curve_id", "source"],
+                query_fields=["curve_id", "source", "timezone"],
                 filter_fields={"curve_id": [int(curve)]},
             )
             if frame.empty:
                 raise ValueError(f"Unknown curve id: {curve}")
             record = frame.to_dict("records")[0]
-            return int(record["curve_id"]), record.get("source")
+            return int(record["curve_id"]), record.get("source"), record.get("timezone")
 
         code = curve.strip().upper()
         frame = self._sm.read_data(
             "yield_curves",
-            query_fields=["curve_id", "code", "source"],
+            query_fields=["curve_id", "code", "source", "timezone"],
             filter_fields={"code": [code]},
         )
         if frame.empty:
@@ -265,7 +271,7 @@ class YieldCurveManager:
         record = frame.to_dict("records")[0]
         curve_id = int(record["curve_id"])
         self._curve_id_cache[code] = curve_id
-        return curve_id, record.get("source")
+        return curve_id, record.get("source"), record.get("timezone")
 
     @staticmethod
     def _normalize_curve_inputs(curves: int | str | Sequence[int | str]) -> list[int | str]:
@@ -350,6 +356,25 @@ class YieldCurveManager:
         return [tenor for tenor in normalized if tenor]
 
     @staticmethod
+    def _normalize_observation_time(value, curve_timezone: str | None) -> pd.Timestamp:
+        timestamp = pd.Timestamp(value)
+        if pd.isna(timestamp):
+            raise ValueError("observed_at must not be null")
+        if timestamp.tzinfo is not None and timestamp.utcoffset() is not None:
+            zone = getattr(timestamp.tzinfo, "key", None) or getattr(timestamp.tzinfo, "zone", None)
+            zone = zone or str(timestamp.tzinfo)
+            if not isinstance(curve_timezone, str) or zone != curve_timezone.strip():
+                raise ValueError("observed_at timezone must match the curve timezone")
+        return normalize_local_naive(timestamp)
+
+    @staticmethod
+    def _validate_naive_bound(value, name: str) -> None:
+        if value is not None:
+            timestamp = pd.Timestamp(value)
+            if timestamp.tzinfo is not None and timestamp.utcoffset() is not None:
+                raise ValueError(f"{name} must be timezone-naive")
+
+    @staticmethod
     def _apply_timezone_conversion(
         frame: pd.DataFrame,
         definitions: pd.DataFrame,
@@ -399,13 +424,15 @@ class YieldCurveManager:
         source: str | None = None,
         unit: YieldUnit = YieldUnit.DECIMAL,
     ) -> int:
-        curve_id, default_source = self._resolve_curve_reference(curve)
+        curve_id, default_source, curve_timezone = self._resolve_curve_reference(curve)
         canonical = validate_curve_point_frame(df)
         normalized = canonical.copy()
         normalized["curve_id"] = curve_id
-        normalized["tenor_code"] = normalized["tenor_code"].astype(str).str.strip().str.upper()
+        normalized["tenor_code"] = normalized["tenor_code"].map(lambda value: _required_text(value, "tenor_code").upper())
         normalized["yield_value"] = normalize_yield_values(normalized["yield_value"], unit)
-        normalized["observed_at"] = normalized["observed_at"].map(normalize_local_naive)
+        normalized["observed_at"] = normalized["observed_at"].map(
+            lambda value: self._normalize_observation_time(value, curve_timezone)
+        )
         resolved_source = source if source is not None else default_source
         if not isinstance(resolved_source, str):
             raise ValueError("source is required and must be a non-empty string")
@@ -419,6 +446,7 @@ class YieldCurveManager:
             normalized["quality"] = normalized["quality"].map(
                 lambda value: None
                 if pd.isna(value)
+                else value.value if isinstance(value, ObservationQuality)
                 else ObservationQuality(str(value).strip().upper()).value
             )
 
@@ -427,7 +455,9 @@ class YieldCurveManager:
             ordered_columns.insert(3, "tenor_days")
         if "quality" in normalized.columns:
             ordered_columns.append("quality")
-        normalized = normalized[ordered_columns]
+        normalized = normalized[ordered_columns].drop_duplicates(
+            subset=["observed_at", "curve_id", "tenor_code", "source"], keep="last"
+        )
 
         return self._tm.insert(
             "yield_curve_points",
@@ -446,6 +476,8 @@ class YieldCurveManager:
         source: str | None = None,
         timezone: str | None = None,
     ) -> pd.DataFrame:
+        self._validate_naive_bound(start_time, "start_time")
+        self._validate_naive_bound(end_time, "end_time")
         definitions = self._load_curve_definitions(curves)
         effective_source = self._resolve_effective_source(definitions, source)
         filter_fields = {
@@ -453,12 +485,12 @@ class YieldCurveManager:
             "source": effective_source,
         }
         normalized_tenors = self._normalize_tenors(tenors)
-        if normalized_tenors:
+        if normalized_tenors is not None:
             filter_fields["tenor_code"] = normalized_tenors
 
         result = self._tm.read_range_data(
             "yield_curve_points",
-            query_fields=["observed_at", "curve_id", "tenor_code", "yield_value", "source", "quality"],
+            query_fields=_POINT_COLUMNS,
             start_time=start_time,
             end_time=end_time,
             time_column="observed_at",
@@ -481,6 +513,7 @@ class YieldCurveManager:
         if snapshot_mode != "strict":
             raise ValueError("Only strict snapshot_mode is supported")
 
+        self._validate_naive_bound(as_of, "as_of")
         definitions = self._load_curve_definitions(curves)
         effective_source = self._resolve_effective_source(definitions, source)
         snapshot_filter_fields = {
@@ -489,13 +522,13 @@ class YieldCurveManager:
         }
         point_filter_fields = {"source": effective_source}
         normalized_tenors = self._normalize_tenors(tenors)
-        if normalized_tenors:
+        if normalized_tenors is not None:
             point_filter_fields["tenor_code"] = normalized_tenors
 
         result = self._tm.read_latest_snapshot(
             "yield_curve_points",
             group_columns=["curve_id"],
-            query_fields=["observed_at", "curve_id", "tenor_code", "yield_value", "source", "quality"],
+            query_fields=_POINT_COLUMNS,
             snapshot_filter_fields=snapshot_filter_fields,
             point_filter_fields=point_filter_fields,
             as_of=as_of,

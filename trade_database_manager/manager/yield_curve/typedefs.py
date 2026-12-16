@@ -53,6 +53,15 @@ def _enum_value(enum_type: type[_UpperStrEnum], value: str | _UpperStrEnum) -> _
         raise ValueError(f"invalid {enum_type.__name__}: {value}") from exc
 
 
+def _required_text(value, field: str) -> str:
+    if value is None or pd.isna(value):
+        raise ValueError(f"{field} is required")
+    normalized = str(value).strip()
+    if not normalized:
+        raise ValueError(f"{field} is required")
+    return normalized
+
+
 @dataclass(frozen=True)
 class YieldCurveDefinition:
     code: str
@@ -71,12 +80,12 @@ class YieldCurveDefinition:
     is_active: bool = True
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "code", str(self.code).strip().upper())
-        object.__setattr__(self, "name", str(self.name).strip())
-        object.__setattr__(self, "country_code", str(self.country_code).strip().upper())
-        object.__setattr__(self, "currency", str(self.currency).strip().upper())
-        object.__setattr__(self, "source", str(self.source).strip())
-        object.__setattr__(self, "timezone", str(self.timezone).strip())
+        object.__setattr__(self, "code", _required_text(self.code, "code").upper())
+        object.__setattr__(self, "name", _required_text(self.name, "name"))
+        object.__setattr__(self, "country_code", _required_text(self.country_code, "country_code").upper())
+        object.__setattr__(self, "currency", _required_text(self.currency, "currency").upper())
+        object.__setattr__(self, "source", _required_text(self.source, "source"))
+        object.__setattr__(self, "timezone", _required_text(self.timezone, "timezone"))
         object.__setattr__(self, "issuer_type", _enum_value(IssuerType, self.issuer_type))
         object.__setattr__(self, "curve_type", _enum_value(CurveType, self.curve_type))
 
@@ -84,14 +93,6 @@ class YieldCurveDefinition:
             raise ValueError("country_code must be exactly 2 characters")
         if len(self.currency) != 3:
             raise ValueError("currency must be exactly 3 characters")
-        if not self.code:
-            raise ValueError("code is required")
-        if not self.name:
-            raise ValueError("name is required")
-        if not self.source:
-            raise ValueError("source is required")
-        if not self.timezone:
-            raise ValueError("timezone is required")
 
 
 @dataclass(frozen=True)
@@ -102,9 +103,7 @@ class YieldCurveNode:
     tenor_months: int | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "tenor_code", str(self.tenor_code).strip().upper())
-        if not self.tenor_code:
-            raise ValueError("tenor_code is required")
+        object.__setattr__(self, "tenor_code", _required_text(self.tenor_code, "tenor_code").upper())
         if self.node_order < 0:
             raise ValueError("node_order must be non-negative")
 

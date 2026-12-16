@@ -76,3 +76,15 @@ def test_latest_snapshot_keeps_double_digit_filter_tokens_unique(monkeypatch):
     assert len(calls["params"]) == 25
     assert [calls["params"][f"s{index}"] for index in range(12)] == snapshot_ids
     assert [calls["params"][f"q{index}"] for index in range(12)] == point_tenors
+
+
+def test_empty_point_filters_generate_false_predicate(monkeypatch):
+    manager = object.__new__(TimescaleManager)
+    calls = []
+    monkeypatch.setattr(manager, "_ensure_environment", lambda: None)
+    monkeypatch.setattr(manager, "_q", lambda name: f'"tseries"."{name}"')
+    monkeypatch.setattr(manager, "_read_sql", lambda sql, params: calls.append(sql) or pd.DataFrame())
+    manager.read_range_data("points", time_column="observed_at", filter_fields={"tenor_code": []})
+    manager.read_latest_snapshot("points", ["curve_id"], point_filter_fields={"tenor_code": []})
+    assert "WHERE FALSE" in calls[0]
+    assert calls[1].endswith("WHERE FALSE")
