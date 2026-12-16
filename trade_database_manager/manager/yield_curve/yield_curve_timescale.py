@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import pandas as pd
 from sqlalchemy import BIGINT, BOOLEAN, CHAR, DATE, TEXT, TIMESTAMP, Column, MetaData, Table, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -174,7 +172,12 @@ class YieldCurveManager:
                     values,
                 ).scalar_one()
         except IntegrityError as exc:
-            raise ValueError(f"{definition.code} already exists") from exc
+            message = str(getattr(exc, "orig", exc)).lower()
+            if "yield_curves_code_key" in message or (
+                "unique constraint" in message and "yield_curves" in message and "(code)" in message
+            ):
+                raise ValueError(f"{definition.code} already exists") from exc
+            raise
 
         self._invalidate_curve_cache()
         return int(curve_id)
@@ -196,55 +199,35 @@ class YieldCurveManager:
     def list_curves(self, **filters) -> pd.DataFrame:
         return self._sm.read_data("yield_curves", filter_fields=filters or None)
 
-    @staticmethod
-    def _as_curve_list(curve: int | str | Sequence[int | str]) -> list[int | str]:
-        if isinstance(curve, (int, str)):
-            return [curve]
-        return list(curve)
-
-    def _resolve_curve_ids(self, curves: Sequence[int | str]) -> dict[str, int]:
-        unresolved_codes = []
-        resolved: dict[str, int] = {}
-        for curve in curves:
-            if isinstance(curve, str):
-                code = curve.strip().upper()
-                if code in self._curve_id_cache:
-                    resolved[code] = self._curve_id_cache[code]
-                else:
-                    unresolved_codes.append(code)
-        if unresolved_codes:
-            frame = self._sm.read_data(
-                "yield_curves",
-                query_fields=["curve_id", "code"],
-                filter_fields={"code": unresolved_codes},
-            )
-            for record in frame.to_dict("records"):
-                code = str(record["code"]).strip().upper()
-                curve_id = int(record["curve_id"])
-                self._curve_id_cache[code] = curve_id
-                resolved[code] = curve_id
-            missing = sorted(set(unresolved_codes) - set(resolved))
-            if missing:
-                raise ValueError(f"Unknown curve code(s): {', '.join(missing)}")
-        return resolved
+    def _resolve_curve_id(self, curve: int | str) -> int:
+        if isinstance(curve, int):
+            return int(curve)
+        code = curve.strip().upper()
+        if code in self._curve_id_cache:
+            return self._curve_id_cache[code]
+        frame = self._sm.read_data(
+            "yield_curves",
+            query_fields=["curve_id", "code"],
+            filter_fields={"code": [code]},
+        )
+        if frame.empty:
+            raise ValueError(f"Unknown curve code: {code}")
+        record = frame.to_dict("records")[0]
+        curve_id = int(record["curve_id"])
+        self._curve_id_cache[code] = curve_id
+        return curve_id
 
     def upsert_nodes(self, curve: int | str, nodes: pd.DataFrame) -> int:
-        curve_values = self._as_curve_list(curve)
-        code_mapping = self._resolve_curve_ids(curve_values)
-        total_rows = 0
+        curve_id = self._resolve_curve_id(curve)
+        payload = nodes.copy()
+        if "tenor_code" not in payload.columns:
+            if payload.index.name != "tenor_code":
+                raise ValueError("nodes must include tenor_code column or index")
+            payload = payload.reset_index()
+        payload["tenor_code"] = payload["tenor_code"].astype(str).str.strip().str.upper()
+        payload["curve_id"] = curve_id
 
-        for item in curve_values:
-            curve_id = int(item) if isinstance(item, int) else code_mapping[item.strip().upper()]
-            payload = nodes.copy()
-            if "tenor_code" not in payload.columns:
-                if payload.index.name != "tenor_code":
-                    raise ValueError("nodes must include tenor_code column or index")
-                payload = payload.reset_index()
-            payload["tenor_code"] = payload["tenor_code"].astype(str).str.strip().str.upper()
-            payload["curve_id"] = curve_id
-
-            columns = ["curve_id", "node_order", "tenor_code", "tenor_days", "tenor_months"]
-            payload = payload[[column for column in columns if column in payload.columns]]
-            payload = payload.set_index(["curve_id", "tenor_code"])
-            total_rows += self._sm.insert("yield_curve_nodes", payload, upsert=True)
-        return total_rows
+        columns = ["curve_id", "node_order", "tenor_code", "tenor_days", "tenor_months"]
+        payload = payload[[column for column in columns if column in payload.columns]]
+        payload = payload.set_index(["curve_id", "tenor_code"])
+        return self._sm.insert("yield_curve_nodes", payload, upsert=True)
