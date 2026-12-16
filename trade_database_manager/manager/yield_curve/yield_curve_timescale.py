@@ -331,11 +331,11 @@ class YieldCurveManager:
             if explicit == "":
                 raise ValueError("source is required and must be a non-empty string")
             return explicit
-        defaults = {
-            str(value).strip()
-            for value in definitions["source"].tolist()
-            if isinstance(value, str) and str(value).strip() != ""
-        }
+        defaults: set[str] = set()
+        for value in definitions["source"].tolist():
+            if not isinstance(value, str) or value.strip() == "":
+                raise ValueError("Curves must resolve to a single source when source is omitted")
+            defaults.add(value.strip())
         if len(defaults) != 1:
             raise ValueError("Curves must resolve to a single source when source is omitted")
         return next(iter(defaults))
@@ -344,6 +344,8 @@ class YieldCurveManager:
     def _normalize_tenors(tenors: Sequence[str] | None) -> list[str] | None:
         if tenors is None:
             return None
+        if isinstance(tenors, str):
+            tenors = [tenors]
         normalized = [str(tenor).strip().upper() for tenor in tenors]
         return [tenor for tenor in normalized if tenor]
 
@@ -376,9 +378,11 @@ class YieldCurveManager:
     @staticmethod
     def _shape_read_result(frame: pd.DataFrame, definitions: pd.DataFrame) -> pd.DataFrame:
         base_columns = ["observed_at", "curve_id", "tenor_code"]
+        value_columns = [column for column in frame.columns if column not in base_columns]
         if frame.empty:
-            empty = pd.DataFrame(columns=["yield_value"])
-            return empty.set_index(pd.MultiIndex.from_arrays([[], [], []], names=["observed_at", "curve_code", "tenor_code"]))
+            empty = pd.DataFrame(columns=value_columns)
+            empty.index = pd.MultiIndex.from_arrays([[], [], []], names=["observed_at", "curve_code", "tenor_code"])
+            return empty
 
         merged = frame.merge(definitions[["curve_id", "code"]], on="curve_id", how="left")
         merged = merged.rename(columns={"code": "curve_code"})
