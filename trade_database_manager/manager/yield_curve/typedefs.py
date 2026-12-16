@@ -7,17 +7,17 @@ from enum import Enum
 import pandas as pd
 
 
-class _UpperStrEnum(str, Enum):
+class _UpperStrEnum(str, Enum):  # noqa: UP042
     def __post_init__(self) -> None:
         return None
 
 
-class YieldUnit(str, Enum):
+class YieldUnit(str, Enum):  # noqa: UP042
     DECIMAL = "DECIMAL"
     PERCENT = "PERCENT"
 
 
-class CurveType(str, Enum):
+class CurveType(str, Enum):  # noqa: UP042
     PAR = "PAR"
     ZERO = "ZERO"
     FORWARD = "FORWARD"
@@ -26,7 +26,7 @@ class CurveType(str, Enum):
     OIS = "OIS"
 
 
-class IssuerType(str, Enum):
+class IssuerType(str, Enum):  # noqa: UP042
     SOVEREIGN = "SOVEREIGN"
     CORPORATE = "CORPORATE"
     CENTRAL_BANK = "CENTRAL_BANK"
@@ -35,7 +35,7 @@ class IssuerType(str, Enum):
     AGENCY = "AGENCY"
 
 
-class ObservationQuality(str, Enum):
+class ObservationQuality(str, Enum):  # noqa: UP042
     ACTUAL = "ACTUAL"
     ESTIMATED = "ESTIMATED"
     INTERPOLATED = "INTERPOLATED"
