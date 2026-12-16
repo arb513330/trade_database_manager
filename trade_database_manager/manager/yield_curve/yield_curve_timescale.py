@@ -279,9 +279,12 @@ class YieldCurveManager:
         normalized["tenor_code"] = normalized["tenor_code"].astype(str).str.strip().str.upper()
         normalized["yield_value"] = normalize_yield_values(normalized["yield_value"], unit)
         normalized["observed_at"] = normalized["observed_at"].map(normalize_local_naive)
-        effective_source = source.strip() if isinstance(source, str) else default_source
-        if not effective_source:
-            raise ValueError("source is required")
+        resolved_source = source if source is not None else default_source
+        if not isinstance(resolved_source, str):
+            raise ValueError("source is required and must be a non-empty string")
+        effective_source = resolved_source.strip()
+        if effective_source == "":
+            raise ValueError("source is required and must be a non-empty string")
         normalized["source"] = effective_source
         normalized["ingested_at"] = normalize_local_naive(pd.Timestamp.now())
 

@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+import numpy as np
 from sqlalchemy.exc import IntegrityError
 
 from trade_database_manager.manager.yield_curve.typedefs import (
@@ -92,8 +93,10 @@ class _FakeTimescaleManager:
         self.ensure_index = MagicMock()
         self.inserted = {}
         self.last_insert_kwargs = {}
+        self.insert_calls = []
 
     def insert(self, table_name, df, **kwargs):
+        self.insert_calls.append({"table_name": table_name, "df": df.copy(), "kwargs": dict(kwargs)})
         self.inserted[table_name] = df.copy()
         self.last_insert_kwargs[table_name] = kwargs
         return len(df)
@@ -307,6 +310,52 @@ def test_upsert_points_accepts_explicit_source_override(yield_curve_manager):
     manager.upsert_points("US_TREASURY_PAR", valid_points(), source="provider_override")
 
     assert fake_timescale.inserted["yield_curve_points"].loc[0, "source"] == "provider_override"
+
+
+@pytest.mark.parametrize("bad_source", [pd.NA, np.nan])
+def test_upsert_points_rejects_missing_source_override_values(yield_curve_manager, bad_source):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+
+    with pytest.raises(ValueError, match="source is required"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points(), source=bad_source)
+
+
+@pytest.mark.parametrize("bad_source", [pd.NA, np.nan])
+def test_upsert_points_rejects_missing_definition_source_values(yield_curve_manager, bad_source):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": bad_source}])
+
+    with pytest.raises(ValueError, match="source is required"):
+        manager.upsert_points("US_TREASURY_PAR", valid_points())
+
+
+def test_upsert_points_converts_aware_observed_at_to_local_naive(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+
+    manager.upsert_points("US_TREASURY_PAR", valid_points(observed_at=pd.Timestamp("2026-12-15 16:00:00", tz="Asia/Shanghai")))
+
+    observed_at = fake_timescale.inserted["yield_curve_points"].loc[0, "observed_at"]
+    assert observed_at.tzinfo is None
+    assert str(observed_at) == "2026-12-15 16:00:00"
+
+
+def test_upsert_points_repeated_same_key_writes_keep_upsert_contract(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a"}])
+
+    manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=0.0425))
+    manager.upsert_points("US_TREASURY_PAR", valid_points(yield_value=0.0410))
+
+    assert len(fake_timescale.insert_calls) == 2
+    first = fake_timescale.insert_calls[0]
+    second = fake_timescale.insert_calls[1]
+    assert first["kwargs"] == {"designated_timestamp": "observed_at", "symbol_columns": ["curve_id", "tenor_code", "source"]}
+    assert second["kwargs"] == {"designated_timestamp": "observed_at", "symbol_columns": ["curve_id", "tenor_code", "source"]}
+    key_cols = ["observed_at", "curve_id", "tenor_code", "source"]
+    assert first["df"].loc[0, key_cols].to_dict() == second["df"].loc[0, key_cols].to_dict()
+    assert second["df"].loc[0, "yield_value"] == 0.041
 
 
 def test_create_curve_reraises_non_unique_integrity_error(yield_curve_manager, curve_definition):
