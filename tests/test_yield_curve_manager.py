@@ -442,6 +442,20 @@ def test_read_range_rejects_mixed_default_sources(yield_curve_manager):
         manager.read_range(["US_TREASURY_PAR", "CN_TREASURY_PAR"])
 
 
+@pytest.mark.parametrize("bad_source", [None, "", "   "])
+def test_read_range_rejects_missing_or_blank_default_source(yield_curve_manager, bad_source):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame(
+        [
+            {"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a", "timezone": "America/New_York"},
+            {"curve_id": 8, "code": "CN_TREASURY_PAR", "source": bad_source, "timezone": "Asia/Shanghai"},
+        ]
+    )
+
+    with pytest.raises(ValueError, match="single source"):
+        manager.read_range(["US_TREASURY_PAR", "CN_TREASURY_PAR"])
+
+
 def test_read_latest_passes_tenor_filter_as_point_filter(yield_curve_manager):
     manager, fake_sql, fake_timescale = yield_curve_manager
     fake_sql.read_data_return = _curve_records_with_source()
@@ -451,6 +465,15 @@ def test_read_latest_passes_tenor_filter_as_point_filter(yield_curve_manager):
     call = fake_timescale.latest_snapshot_call
     assert call["snapshot_filter_fields"] == {"curve_id": [7], "source": "provider_a"}
     assert call["point_filter_fields"] == {"source": "provider_a", "tenor_code": ["1Y", "5Y"]}
+
+
+def test_read_latest_treats_string_tenor_as_single_filter(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+
+    manager.read_latest("US_TREASURY_PAR", tenors="5Y")
+
+    assert fake_timescale.latest_snapshot_call["point_filter_fields"] == {"source": "provider_a", "tenor_code": ["5Y"]}
 
 
 def test_read_latest_rejects_non_strict_snapshot_mode(yield_curve_manager):
@@ -477,3 +500,17 @@ def test_read_range_returns_expected_multiindex(yield_curve_manager):
 
     assert list(result.index.names) == ["observed_at", "curve_code", "tenor_code"]
     assert result.index.get_level_values("curve_code")[0] == "US_TREASURY_PAR"
+
+
+def test_read_range_empty_result_preserves_value_columns(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+    fake_timescale.read_range_return = pd.DataFrame(
+        columns=["observed_at", "curve_id", "tenor_code", "yield_value", "source", "quality"]
+    )
+
+    result = manager.read_range("US_TREASURY_PAR")
+
+    assert result.empty
+    assert list(result.index.names) == ["observed_at", "curve_code", "tenor_code"]
+    assert list(result.columns) == ["yield_value", "source", "quality"]
