@@ -94,12 +94,57 @@ class _FakeTimescaleManager:
         self.inserted = {}
         self.last_insert_kwargs = {}
         self.insert_calls = []
+        self.range_filter_fields = None
+        self.latest_snapshot_call = None
+        self.read_range_return = pd.DataFrame(
+            [{"observed_at": pd.Timestamp("2026-12-15 16:00"), "curve_id": 7, "tenor_code": "5Y", "yield_value": 0.0425}]
+        )
+        self.read_latest_return = pd.DataFrame(
+            [{"observed_at": pd.Timestamp("2026-12-15 16:00"), "curve_id": 7, "tenor_code": "5Y", "yield_value": 0.0425}]
+        )
 
     def insert(self, table_name, df, **kwargs):
         self.insert_calls.append({"table_name": table_name, "df": df.copy(), "kwargs": dict(kwargs)})
         self.inserted[table_name] = df.copy()
         self.last_insert_kwargs[table_name] = kwargs
         return len(df)
+
+    def read_range_data(
+        self,
+        table_name,
+        query_fields="*",
+        start_time=None,
+        end_time=None,
+        time_column=None,
+        filter_fields=None,
+        sample_by=None,
+        timezone=None,
+    ):
+        self.range_filter_fields = filter_fields
+        return self.read_range_return.copy()
+
+    def read_latest_snapshot(
+        self,
+        table_name,
+        group_columns,
+        query_fields="*",
+        snapshot_filter_fields=None,
+        point_filter_fields=None,
+        as_of=None,
+        timestamp_column="timestamp",
+        timezone=None,
+    ):
+        self.latest_snapshot_call = {
+            "table_name": table_name,
+            "group_columns": group_columns,
+            "query_fields": query_fields,
+            "snapshot_filter_fields": snapshot_filter_fields,
+            "point_filter_fields": point_filter_fields,
+            "as_of": as_of,
+            "timestamp_column": timestamp_column,
+            "timezone": timezone,
+        }
+        return self.read_latest_return.copy()
 
 
 @pytest.fixture
@@ -365,3 +410,70 @@ def test_create_curve_reraises_non_unique_integrity_error(yield_curve_manager, c
 
     with pytest.raises(IntegrityError):
         manager.create_curve(curve_definition)
+
+
+def _curve_records_with_source(source="provider_a"):
+    return pd.DataFrame(
+        [
+            {"curve_id": 7, "code": "US_TREASURY_PAR", "source": source, "timezone": "America/New_York"},
+        ]
+    )
+
+
+def test_read_range_uses_curve_definition_source(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+
+    manager.read_range("US_TREASURY_PAR")
+
+    assert fake_timescale.range_filter_fields == {"curve_id": [7], "source": "provider_a"}
+
+
+def test_read_range_rejects_mixed_default_sources(yield_curve_manager):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame(
+        [
+            {"curve_id": 7, "code": "US_TREASURY_PAR", "source": "provider_a", "timezone": "America/New_York"},
+            {"curve_id": 8, "code": "CN_TREASURY_PAR", "source": "provider_b", "timezone": "Asia/Shanghai"},
+        ]
+    )
+
+    with pytest.raises(ValueError, match="single source"):
+        manager.read_range(["US_TREASURY_PAR", "CN_TREASURY_PAR"])
+
+
+def test_read_latest_passes_tenor_filter_as_point_filter(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+
+    manager.read_latest("US_TREASURY_PAR", tenors=["1Y", "5Y"])
+
+    call = fake_timescale.latest_snapshot_call
+    assert call["snapshot_filter_fields"] == {"curve_id": [7], "source": "provider_a"}
+    assert call["point_filter_fields"] == {"source": "provider_a", "tenor_code": ["1Y", "5Y"]}
+
+
+def test_read_latest_rejects_non_strict_snapshot_mode(yield_curve_manager):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+
+    with pytest.raises(ValueError, match="strict"):
+        manager.read_latest("US_TREASURY_PAR", snapshot_mode="independent-latest")
+
+
+def test_read_range_preserves_local_naive_time_by_default(yield_curve_manager):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+
+    result = manager.read_range("US_TREASURY_PAR")
+    assert result.index.get_level_values("observed_at").tz is None
+
+
+def test_read_range_returns_expected_multiindex(yield_curve_manager):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = _curve_records_with_source()
+
+    result = manager.read_range("US_TREASURY_PAR")
+
+    assert list(result.index.names) == ["observed_at", "curve_code", "tenor_code"]
+    assert result.index.get_level_values("curve_code")[0] == "US_TREASURY_PAR"
