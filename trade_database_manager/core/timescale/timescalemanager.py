@@ -121,6 +121,7 @@ class TimescaleManager:
         filter_fields,
         prefix: str | None = None,
         params: dict | None = None,
+        namespace: str = "p",
     ) -> tuple[str, dict]:
         """Build an AND-joined parameterized WHERE clause from a filter dict."""
         if params is None:
@@ -138,12 +139,12 @@ class TimescaleManager:
                     continue
                 placeholders = []
                 for item in values:
-                    key = f"p{len(params)}"
+                    key = f"{namespace}{len(params)}"
                     params[key] = item
                     placeholders.append(f":{key}")
                 clauses.append(f"{col} IN ({', '.join(placeholders)})")
             else:
-                key = f"p{len(params)}"
+                key = f"{namespace}{len(params)}"
                 params[key] = self._normalize_scalar(value)
                 clauses.append(f"{col} = :{key}")
         return " AND ".join(clauses), params
@@ -518,10 +519,10 @@ class TimescaleManager:
 
         snapshot_params = {}
         snapshot_where, snapshot_params = self._build_where(
-            snapshot_filter_fields, params=snapshot_params
+            snapshot_filter_fields, params=snapshot_params, namespace="s"
         )
         if as_of is not None:
-            key = f"p{len(snapshot_params)}"
+            key = f"s{len(snapshot_params)}"
             snapshot_params[key] = self._normalize_scalar(as_of)
             as_of_clause = f"{self._col(timestamp_column)} <= :{key}"
             snapshot_where = " AND ".join(part for part in (snapshot_where, as_of_clause) if part)
@@ -539,7 +540,10 @@ class TimescaleManager:
 
         point_params = {}
         point_where, point_params = self._build_where(
-            point_filter_fields, prefix="points", params=point_params
+            point_filter_fields,
+            prefix="points",
+            params=point_params,
+            namespace="q",
         )
         fields = self._select_fields(query_fields, prefix="points")
         sql += (
@@ -555,14 +559,7 @@ class TimescaleManager:
             sql += f"\nWHERE {point_where}"
 
         params = dict(snapshot_params)
-        offset = len(params)
-        for point_key, value in point_params.items():
-            new_key = f"p{offset}"
-            offset += 1
-            params[new_key] = value
-            point_where = point_where.replace(f":{point_key}", f":{new_key}")
-        if point_where:
-            sql = sql.rsplit("\nWHERE ", 1)[0] + f"\nWHERE {point_where}"
+        params.update(point_params)
         return self._read_sql(sql, params)
 
     def _resolve_cross_table_columns(self, query_fields, table_name: str):
