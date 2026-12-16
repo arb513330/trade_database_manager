@@ -8,6 +8,7 @@ from .metadata_sql.metadata_sql_cb import CBMetadataSql
 from .metadata_sql.metadata_sql_fut import FutMetadataSql
 
 from .kline.kline_timescale import KLineManager
+from .yield_curve import YieldCurveManager
 
 from .interval_base import IntervalTimeSeriesManager
 
@@ -16,5 +17,6 @@ __all__ = (
     "CBMetadataSql",
     "FutMetadataSql",
     "KLineManager",
+    "YieldCurveManager",
     "IntervalTimeSeriesManager",
 )

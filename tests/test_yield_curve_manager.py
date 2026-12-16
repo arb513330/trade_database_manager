@@ -17,6 +17,12 @@ from trade_database_manager.manager.yield_curve.typedefs import (
 from trade_database_manager.manager.yield_curve.yield_curve_timescale import YieldCurveManager
 
 
+def test_yield_curve_manager_is_exported_from_public_package():
+    from trade_database_manager.manager import YieldCurveManager as PublicYieldCurveManager
+
+    assert PublicYieldCurveManager.__name__ == "YieldCurveManager"
+
+
 class _FakeResult:
     def __init__(self, value):
         self._value = value
