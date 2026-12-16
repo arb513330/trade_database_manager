@@ -28,6 +28,7 @@ class _FakeConnection:
     def __init__(self, fake_sql):
         self._fake_sql = fake_sql
         self.raise_integrity_error = False
+        self.integrity_error_message = "duplicate key value violates unique constraint \"yield_curves_code_key\""
         self.returning_curve_id = 7
 
     def execute(self, statement, params=None):
@@ -35,7 +36,7 @@ class _FakeConnection:
         if params and "source" in params:
             self._fake_sql.last_curve_values = params
         if self.raise_integrity_error:
-            raise IntegrityError("insert", params, orig=Exception("duplicate key value violates unique constraint"))
+            raise IntegrityError("insert", params, orig=Exception(self.integrity_error_message))
         return _FakeResult(self.returning_curve_id)
 
 
@@ -216,7 +217,7 @@ def test_upsert_curve_invalidates_curve_code_cache(yield_curve_manager, curve_de
     manager, fake_sql, _ = yield_curve_manager
     fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR"}])
 
-    assert manager._resolve_curve_ids(["US_TREASURY_PAR"]) == {"US_TREASURY_PAR": 7}
+    assert manager._resolve_curve_id("US_TREASURY_PAR") == 7
     assert len(fake_sql.read_data_calls) == 1
 
     updated = YieldCurveDefinition(
@@ -228,22 +229,29 @@ def test_upsert_curve_invalidates_curve_code_cache(yield_curve_manager, curve_de
     manager.upsert_curve(updated)
     fake_sql.read_data_return = pd.DataFrame([{"curve_id": 8, "code": "US_TREASURY_PAR"}])
 
-    assert manager._resolve_curve_ids(["US_TREASURY_PAR"]) == {"US_TREASURY_PAR": 8}
+    assert manager._resolve_curve_id("US_TREASURY_PAR") == 8
     assert len(fake_sql.read_data_calls) == 2
 
 
-def test_upsert_nodes_resolves_curve_codes_in_single_batched_read(yield_curve_manager):
+def test_upsert_nodes_resolves_curve_code(yield_curve_manager):
     manager, fake_sql, _ = yield_curve_manager
-    fake_sql.read_data_return = pd.DataFrame(
-        [{"curve_id": 7, "code": "US_TREASURY_PAR"}, {"curve_id": 9, "code": "CN_TREASURY_PAR"}]
-    )
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR"}])
     nodes = pd.DataFrame(
         [{"node_order": 0, "tenor_days": 365}, {"node_order": 1, "tenor_days": 730}],
         index=pd.Index(["1Y", "2Y"], name="tenor_code"),
     )
 
-    inserted = manager.upsert_nodes(["US_TREASURY_PAR", "CN_TREASURY_PAR"], nodes)
+    inserted = manager.upsert_nodes("US_TREASURY_PAR", nodes)
 
-    assert inserted == 4
+    assert inserted == 2
     assert len(fake_sql.read_data_calls) == 1
-    assert fake_sql.read_data_calls[0]["filter_fields"] == {"code": ["US_TREASURY_PAR", "CN_TREASURY_PAR"]}
+    assert fake_sql.read_data_calls[0]["filter_fields"] == {"code": ["US_TREASURY_PAR"]}
+
+
+def test_create_curve_reraises_non_unique_integrity_error(yield_curve_manager, curve_definition):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.engine._connection.raise_integrity_error = True
+    fake_sql.engine._connection.integrity_error_message = "insert or update on table violates foreign key constraint"
+
+    with pytest.raises(IntegrityError):
+        manager.create_curve(curve_definition)
