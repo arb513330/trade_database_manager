@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Literal
+
 import pandas as pd
 from sqlalchemy import BIGINT, BOOLEAN, CHAR, DATE, TEXT, TIMESTAMP, Column, MetaData, Table, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -264,6 +267,126 @@ class YieldCurveManager:
         self._curve_id_cache[code] = curve_id
         return curve_id, record.get("source")
 
+    @staticmethod
+    def _normalize_curve_inputs(curves: int | str | Sequence[int | str]) -> list[int | str]:
+        if isinstance(curves, (str, int)):
+            normalized = [curves]
+        else:
+            normalized = list(curves)
+        if not normalized:
+            raise ValueError("curves must not be empty")
+        return normalized
+
+    def _load_curve_definitions(self, curves: int | str | Sequence[int | str]) -> pd.DataFrame:
+        normalized = self._normalize_curve_inputs(curves)
+        curve_ids = [int(curve) for curve in normalized if isinstance(curve, int)]
+        curve_codes = [str(curve).strip().upper() for curve in normalized if not isinstance(curve, int)]
+
+        clauses = []
+        if curve_ids:
+            clauses.append(("curve_id", curve_ids))
+        if curve_codes:
+            clauses.append(("code", curve_codes))
+
+        frames: list[pd.DataFrame] = []
+        for field, values in clauses:
+            frame = self._sm.read_data(
+                "yield_curves",
+                query_fields=["curve_id", "code", "source", "timezone"],
+                filter_fields={field: values},
+            )
+            if not frame.empty:
+                frames.append(frame)
+        if not frames:
+            missing = normalized[0]
+            if isinstance(missing, int):
+                raise ValueError(f"Unknown curve id: {missing}")
+            raise ValueError(f"Unknown curve code: {str(missing).strip().upper()}")
+
+        combined = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["curve_id"])
+        by_id = {int(row["curve_id"]): row for _, row in combined.iterrows()}
+        by_code = {str(row["code"]).strip().upper(): row for _, row in combined.iterrows()}
+
+        resolved_rows = []
+        for curve in normalized:
+            if isinstance(curve, int):
+                row = by_id.get(int(curve))
+                if row is None:
+                    raise ValueError(f"Unknown curve id: {curve}")
+            else:
+                code = str(curve).strip().upper()
+                row = by_code.get(code)
+                if row is None:
+                    raise ValueError(f"Unknown curve code: {code}")
+                self._curve_id_cache[code] = int(row["curve_id"])
+            resolved_rows.append(row)
+        return pd.DataFrame(resolved_rows).drop_duplicates(subset=["curve_id"])
+
+    @staticmethod
+    def _resolve_effective_source(definitions: pd.DataFrame, source: str | None) -> str:
+        if source is not None:
+            if not isinstance(source, str):
+                raise ValueError("source is required and must be a non-empty string")
+            explicit = source.strip()
+            if explicit == "":
+                raise ValueError("source is required and must be a non-empty string")
+            return explicit
+        defaults = {
+            str(value).strip()
+            for value in definitions["source"].tolist()
+            if isinstance(value, str) and str(value).strip() != ""
+        }
+        if len(defaults) != 1:
+            raise ValueError("Curves must resolve to a single source when source is omitted")
+        return next(iter(defaults))
+
+    @staticmethod
+    def _normalize_tenors(tenors: Sequence[str] | None) -> list[str] | None:
+        if tenors is None:
+            return None
+        normalized = [str(tenor).strip().upper() for tenor in tenors]
+        return [tenor for tenor in normalized if tenor]
+
+    @staticmethod
+    def _apply_timezone_conversion(
+        frame: pd.DataFrame,
+        definitions: pd.DataFrame,
+        timezone: str | None,
+    ) -> pd.DataFrame:
+        normalized = frame.copy()
+        normalized["observed_at"] = pd.to_datetime(normalized["observed_at"])
+        if timezone is None or normalized.empty:
+            return normalized
+
+        timezone_map = {
+            int(row["curve_id"]): str(row["timezone"]).strip()
+            for _, row in definitions.iterrows()
+            if isinstance(row.get("timezone"), str) and str(row.get("timezone")).strip() != ""
+        }
+        converted_values = []
+        for _, row in normalized.iterrows():
+            curve_id = int(row["curve_id"])
+            source_timezone = timezone_map.get(curve_id)
+            if source_timezone is None:
+                raise ValueError(f"Missing timezone metadata for curve_id={curve_id}")
+            converted_values.append(pd.Timestamp(row["observed_at"]).tz_localize(source_timezone).tz_convert(timezone))
+        normalized["observed_at"] = converted_values
+        return normalized
+
+    @staticmethod
+    def _shape_read_result(frame: pd.DataFrame, definitions: pd.DataFrame) -> pd.DataFrame:
+        base_columns = ["observed_at", "curve_id", "tenor_code"]
+        if frame.empty:
+            empty = pd.DataFrame(columns=["yield_value"])
+            return empty.set_index(pd.MultiIndex.from_arrays([[], [], []], names=["observed_at", "curve_code", "tenor_code"]))
+
+        merged = frame.merge(definitions[["curve_id", "code"]], on="curve_id", how="left")
+        merged = merged.rename(columns={"code": "curve_code"})
+        merged["tenor_code"] = merged["tenor_code"].astype(str).str.strip().str.upper()
+        value_columns = [column for column in merged.columns if column not in base_columns + ["curve_code"]]
+        shaped = merged.set_index(["observed_at", "curve_code", "tenor_code"]).sort_index()
+        return shaped[value_columns]
+
     def upsert_points(
         self,
         curve: int | str,
@@ -308,3 +431,72 @@ class YieldCurveManager:
             designated_timestamp="observed_at",
             symbol_columns=["curve_id", "tenor_code", "source"],
         )
+
+    def read_range(
+        self,
+        curves: int | str | Sequence[int | str],
+        *,
+        start_time=None,
+        end_time=None,
+        tenors: Sequence[str] | None = None,
+        source: str | None = None,
+        timezone: str | None = None,
+    ) -> pd.DataFrame:
+        definitions = self._load_curve_definitions(curves)
+        effective_source = self._resolve_effective_source(definitions, source)
+        filter_fields = {
+            "curve_id": sorted({int(curve_id) for curve_id in definitions["curve_id"].tolist()}),
+            "source": effective_source,
+        }
+        normalized_tenors = self._normalize_tenors(tenors)
+        if normalized_tenors:
+            filter_fields["tenor_code"] = normalized_tenors
+
+        result = self._tm.read_range_data(
+            "yield_curve_points",
+            query_fields=["observed_at", "curve_id", "tenor_code", "yield_value", "source", "quality"],
+            start_time=start_time,
+            end_time=end_time,
+            time_column="observed_at",
+            filter_fields=filter_fields,
+            timezone=timezone,
+        )
+        converted = self._apply_timezone_conversion(result, definitions, timezone)
+        return self._shape_read_result(converted, definitions)
+
+    def read_latest(
+        self,
+        curves: int | str | Sequence[int | str],
+        *,
+        tenors: Sequence[str] | None = None,
+        source: str | None = None,
+        as_of=None,
+        snapshot_mode: Literal["strict"] = "strict",
+        timezone: str | None = None,
+    ) -> pd.DataFrame:
+        if snapshot_mode != "strict":
+            raise ValueError("Only strict snapshot_mode is supported")
+
+        definitions = self._load_curve_definitions(curves)
+        effective_source = self._resolve_effective_source(definitions, source)
+        snapshot_filter_fields = {
+            "curve_id": sorted({int(curve_id) for curve_id in definitions["curve_id"].tolist()}),
+            "source": effective_source,
+        }
+        point_filter_fields = {"source": effective_source}
+        normalized_tenors = self._normalize_tenors(tenors)
+        if normalized_tenors:
+            point_filter_fields["tenor_code"] = normalized_tenors
+
+        result = self._tm.read_latest_snapshot(
+            "yield_curve_points",
+            group_columns=["curve_id"],
+            query_fields=["observed_at", "curve_id", "tenor_code", "yield_value", "source", "quality"],
+            snapshot_filter_fields=snapshot_filter_fields,
+            point_filter_fields=point_filter_fields,
+            as_of=as_of,
+            timestamp_column="observed_at",
+            timezone=timezone,
+        )
+        converted = self._apply_timezone_conversion(result, definitions, timezone)
+        return self._shape_read_result(converted, definitions)
