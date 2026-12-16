@@ -7,7 +7,14 @@ from sqlalchemy.exc import IntegrityError
 
 from ...core.sql.sqlmanager import SqlManager
 from ...core.timescale.timescalemanager import TimescaleManager
-from .typedefs import YieldCurveDefinition
+from .typedefs import (
+    ObservationQuality,
+    YieldCurveDefinition,
+    YieldUnit,
+    normalize_local_naive,
+    normalize_yield_values,
+    validate_curve_point_frame,
+)
 
 
 class YieldCurveManager:
@@ -231,3 +238,70 @@ class YieldCurveManager:
         payload = payload[[column for column in columns if column in payload.columns]]
         payload = payload.set_index(["curve_id", "tenor_code"])
         return self._sm.insert("yield_curve_nodes", payload, upsert=True)
+
+    def _resolve_curve_reference(self, curve: int | str) -> tuple[int, str | None]:
+        if isinstance(curve, int):
+            frame = self._sm.read_data(
+                "yield_curves",
+                query_fields=["curve_id", "source"],
+                filter_fields={"curve_id": [int(curve)]},
+            )
+            if frame.empty:
+                raise ValueError(f"Unknown curve id: {curve}")
+            record = frame.to_dict("records")[0]
+            return int(record["curve_id"]), record.get("source")
+
+        code = curve.strip().upper()
+        frame = self._sm.read_data(
+            "yield_curves",
+            query_fields=["curve_id", "code", "source"],
+            filter_fields={"code": [code]},
+        )
+        if frame.empty:
+            raise ValueError(f"Unknown curve code: {code}")
+        record = frame.to_dict("records")[0]
+        curve_id = int(record["curve_id"])
+        self._curve_id_cache[code] = curve_id
+        return curve_id, record.get("source")
+
+    def upsert_points(
+        self,
+        curve: int | str,
+        df: pd.DataFrame,
+        *,
+        source: str | None = None,
+        unit: YieldUnit = YieldUnit.DECIMAL,
+    ) -> int:
+        curve_id, default_source = self._resolve_curve_reference(curve)
+        canonical = validate_curve_point_frame(df)
+        normalized = canonical.copy()
+        normalized["curve_id"] = curve_id
+        normalized["tenor_code"] = normalized["tenor_code"].astype(str).str.strip().str.upper()
+        normalized["yield_value"] = normalize_yield_values(normalized["yield_value"], unit)
+        normalized["observed_at"] = normalized["observed_at"].map(normalize_local_naive)
+        effective_source = source.strip() if isinstance(source, str) else default_source
+        if not effective_source:
+            raise ValueError("source is required")
+        normalized["source"] = effective_source
+        normalized["ingested_at"] = normalize_local_naive(pd.Timestamp.now())
+
+        if "quality" in normalized.columns:
+            normalized["quality"] = normalized["quality"].map(
+                lambda value: None
+                if pd.isna(value)
+                else ObservationQuality(str(value).strip().upper()).value
+            )
+
+        ordered_columns = ["observed_at", "curve_id", "tenor_code", "yield_value", "source", "ingested_at"]
+        if "tenor_days" in normalized.columns:
+            ordered_columns.insert(3, "tenor_days")
+        if "quality" in normalized.columns:
+            ordered_columns.append("quality")
+        normalized = normalized[ordered_columns]
+
+        return self._tm.insert(
+            "yield_curve_points",
+            normalized,
+            designated_timestamp="observed_at",
+            symbol_columns=["curve_id", "tenor_code", "source"],
+        )
