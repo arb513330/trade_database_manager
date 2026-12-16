@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from trade_database_manager.manager.yield_curve.typedefs import (
     CurveType,
@@ -12,6 +13,110 @@ from trade_database_manager.manager.yield_curve.typedefs import (
     normalize_yield_values,
     validate_curve_point_frame,
 )
+from trade_database_manager.manager.yield_curve.yield_curve_timescale import YieldCurveManager
+
+
+class _FakeResult:
+    def __init__(self, value):
+        self._value = value
+
+    def scalar_one(self):
+        return self._value
+
+
+class _FakeConnection:
+    def __init__(self, fake_sql):
+        self._fake_sql = fake_sql
+        self.raise_integrity_error = False
+        self.returning_curve_id = 7
+
+    def execute(self, statement, params=None):
+        self._fake_sql.executed_statements.append((statement, params))
+        if params and "source" in params:
+            self._fake_sql.last_curve_values = params
+        if self.raise_integrity_error:
+            raise IntegrityError("insert", params, orig=Exception("duplicate key value violates unique constraint"))
+        return _FakeResult(self.returning_curve_id)
+
+
+class _FakeBegin:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def __enter__(self):
+        return self._connection
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+
+class _FakeEngine:
+    def __init__(self, fake_sql):
+        self._connection = _FakeConnection(fake_sql)
+
+    def begin(self):
+        return _FakeBegin(self._connection)
+
+
+class _FakeSqlManager:
+    def __init__(self):
+        self.executed_statements = []
+        self.last_curve_values = {}
+        self.insert_calls = []
+        self.read_data_calls = []
+        self.read_data_return = pd.DataFrame()
+        self.engine = _FakeEngine(self)
+
+    def insert(self, table_name, df, upsert=True, **kwargs):
+        self.insert_calls.append({"table_name": table_name, "df": df.copy(), "upsert": upsert, "kwargs": kwargs})
+        return len(df)
+
+    def read_data(self, table_name, query_fields="*", filter_fields=None, unique=False):
+        self.read_data_calls.append(
+            {
+                "table_name": table_name,
+                "query_fields": query_fields,
+                "filter_fields": filter_fields,
+                "unique": unique,
+            }
+        )
+        return self.read_data_return.copy()
+
+
+class _FakeTimescaleManager:
+    def __init__(self):
+        from unittest.mock import MagicMock
+
+        self.create_table = MagicMock()
+        self.ensure_index = MagicMock()
+
+
+@pytest.fixture
+def curve_definition():
+    return YieldCurveDefinition(
+        code="US_TREASURY_PAR",
+        name="US Treasury Par",
+        country_code="US",
+        issuer_type=IssuerType.SOVEREIGN,
+        currency="USD",
+        curve_type=CurveType.PAR,
+        source="provider_a",
+        timezone="America/New_York",
+    )
+
+
+@pytest.fixture
+def yield_curve_manager(monkeypatch):
+    fake_sql = _FakeSqlManager()
+    fake_timescale = _FakeTimescaleManager()
+    YieldCurveManager._instance = None
+    monkeypatch.setattr("trade_database_manager.manager.yield_curve.yield_curve_timescale.SqlManager", lambda: fake_sql)
+    monkeypatch.setattr(
+        "trade_database_manager.manager.yield_curve.yield_curve_timescale.TimescaleManager",
+        lambda: fake_timescale,
+    )
+    manager = YieldCurveManager()
+    return manager, fake_sql, fake_timescale
 
 
 def test_curve_definition_requires_dimensions():
@@ -60,3 +165,85 @@ def test_normalize_local_naive_preserves_wall_clock_time():
 
 def test_observation_quality_is_constrained_label():
     assert ObservationQuality.ACTUAL.value == "ACTUAL"
+
+
+def test_initialize_creates_exact_three_tables(yield_curve_manager):
+    manager, fake_sql, fake_timescale = yield_curve_manager
+
+    manager.initialize()
+
+    ddl_sql = "\n".join(str(statement) for statement, _ in fake_sql.executed_statements)
+    assert "yield_curves" in ddl_sql
+    assert "yield_curve_nodes" in ddl_sql
+    fake_timescale.create_table.assert_called_once_with(
+        table_name="yield_curve_points",
+        columns=[
+            ("observed_at", pd.Timestamp),
+            ("curve_id", int),
+            ("tenor_code", str),
+            ("tenor_days", int),
+            ("yield_value", float),
+            ("source", str),
+            ("quality", str),
+            ("ingested_at", pd.Timestamp),
+        ],
+        designated_timestamp="observed_at",
+        dedup_keys=["curve_id", "tenor_code", "source"],
+        symbol_columns=["curve_id", "tenor_code", "source"],
+        indexed_columns=["curve_id", "source"],
+        not_null_columns=["yield_value", "ingested_at"],
+    )
+
+
+def test_upsert_curve_uses_definition_source_as_default(yield_curve_manager, curve_definition):
+    manager, fake_sql, _ = yield_curve_manager
+
+    curve_id = manager.create_curve(curve_definition)
+
+    assert curve_id == 7
+    assert fake_sql.last_curve_values["source"] == "provider_a"
+
+
+def test_create_curve_does_not_replace_existing_code(yield_curve_manager, curve_definition):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.engine._connection.raise_integrity_error = True
+
+    with pytest.raises(ValueError, match="already exists"):
+        manager.create_curve(curve_definition)
+
+
+def test_upsert_curve_invalidates_curve_code_cache(yield_curve_manager, curve_definition):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR"}])
+
+    assert manager._resolve_curve_ids(["US_TREASURY_PAR"]) == {"US_TREASURY_PAR": 7}
+    assert len(fake_sql.read_data_calls) == 1
+
+    updated = YieldCurveDefinition(
+        **{
+            **curve_definition.__dict__,
+            "name": "US Treasury Par Updated",
+        }
+    )
+    manager.upsert_curve(updated)
+    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 8, "code": "US_TREASURY_PAR"}])
+
+    assert manager._resolve_curve_ids(["US_TREASURY_PAR"]) == {"US_TREASURY_PAR": 8}
+    assert len(fake_sql.read_data_calls) == 2
+
+
+def test_upsert_nodes_resolves_curve_codes_in_single_batched_read(yield_curve_manager):
+    manager, fake_sql, _ = yield_curve_manager
+    fake_sql.read_data_return = pd.DataFrame(
+        [{"curve_id": 7, "code": "US_TREASURY_PAR"}, {"curve_id": 9, "code": "CN_TREASURY_PAR"}]
+    )
+    nodes = pd.DataFrame(
+        [{"node_order": 0, "tenor_days": 365}, {"node_order": 1, "tenor_days": 730}],
+        index=pd.Index(["1Y", "2Y"], name="tenor_code"),
+    )
+
+    inserted = manager.upsert_nodes(["US_TREASURY_PAR", "CN_TREASURY_PAR"], nodes)
+
+    assert inserted == 4
+    assert len(fake_sql.read_data_calls) == 1
+    assert fake_sql.read_data_calls[0]["filter_fields"] == {"code": ["US_TREASURY_PAR", "CN_TREASURY_PAR"]}
