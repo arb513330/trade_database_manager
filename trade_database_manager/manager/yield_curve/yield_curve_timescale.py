@@ -35,7 +35,6 @@ class YieldCurveManager:
             cls._instance = super().__new__(cls)
             cls._sql_manager = SqlManager()
             cls._timescale_manager = TimescaleManager()
-            cls._instance._curve_id_cache = {}
         return cls._instance
 
     @property
@@ -73,21 +72,6 @@ class YieldCurveManager:
                     """
                 )
             )
-            conn.execute(
-                text(
-                    """
-                    CREATE TABLE IF NOT EXISTS yield_curve_nodes (
-                        curve_id BIGINT NOT NULL REFERENCES yield_curves(curve_id),
-                        node_order INTEGER NOT NULL,
-                        tenor_code TEXT NOT NULL,
-                        tenor_days INTEGER,
-                        tenor_months INTEGER,
-                        PRIMARY KEY (curve_id, tenor_code)
-                    )
-                    """
-                )
-            )
-
         self._tm.create_table(
             table_name="yield_curve_points",
             columns=[
@@ -137,9 +121,6 @@ class YieldCurveManager:
             "effective_to": definition.effective_to,
             "is_active": definition.is_active,
         }
-
-    def _invalidate_curve_cache(self) -> None:
-        self._curve_id_cache.clear()
 
     @staticmethod
     def _yield_curves_table() -> Table:
@@ -194,7 +175,6 @@ class YieldCurveManager:
                 raise ValueError(f"{definition.code} already exists") from exc
             raise
 
-        self._invalidate_curve_cache()
         return int(curve_id)
 
     def upsert_curve(self, definition: YieldCurveDefinition) -> int:
@@ -208,44 +188,10 @@ class YieldCurveManager:
                 .returning(table.c.curve_id)
             )
             curve_id = conn.execute(stmt).scalar_one()
-        self._invalidate_curve_cache()
         return int(curve_id)
 
     def list_curves(self, **filters) -> pd.DataFrame:
         return self._sm.read_data("yield_curves", filter_fields=filters or None)
-
-    def _resolve_curve_id(self, curve: int | str) -> int:
-        if isinstance(curve, int):
-            return int(curve)
-        code = curve.strip().upper()
-        if code in self._curve_id_cache:
-            return self._curve_id_cache[code]
-        frame = self._sm.read_data(
-            "yield_curves",
-            query_fields=["curve_id", "code"],
-            filter_fields={"code": [code]},
-        )
-        if frame.empty:
-            raise ValueError(f"Unknown curve code: {code}")
-        record = frame.to_dict("records")[0]
-        curve_id = int(record["curve_id"])
-        self._curve_id_cache[code] = curve_id
-        return curve_id
-
-    def upsert_nodes(self, curve: int | str, nodes: pd.DataFrame) -> int:
-        curve_id = self._resolve_curve_id(curve)
-        payload = nodes.copy()
-        if "tenor_code" not in payload.columns:
-            if payload.index.name != "tenor_code":
-                raise ValueError("nodes must include tenor_code column or index")
-            payload = payload.reset_index()
-        payload["tenor_code"] = payload["tenor_code"].map(lambda value: _required_text(value, "tenor_code").upper())
-        payload["curve_id"] = curve_id
-
-        columns = ["curve_id", "node_order", "tenor_code", "tenor_days", "tenor_months"]
-        payload = payload[[column for column in columns if column in payload.columns]]
-        payload = payload.set_index(["curve_id", "tenor_code"])
-        return self._sm.insert("yield_curve_nodes", payload, upsert=True)
 
     def _resolve_curve_reference(self, curve: int | str) -> tuple[int, str | None, str | None]:
         if isinstance(curve, int):
@@ -269,7 +215,6 @@ class YieldCurveManager:
             raise ValueError(f"Unknown curve code: {code}")
         record = frame.to_dict("records")[0]
         curve_id = int(record["curve_id"])
-        self._curve_id_cache[code] = curve_id
         return curve_id, record.get("source"), record.get("timezone")
 
     @staticmethod
@@ -323,7 +268,6 @@ class YieldCurveManager:
                 row = by_code.get(code)
                 if row is None:
                     raise ValueError(f"Unknown curve code: {code}")
-                self._curve_id_cache[code] = int(row["curve_id"])
             resolved_rows.append(row)
         return pd.DataFrame(resolved_rows).drop_duplicates(subset=["curve_id"])
 

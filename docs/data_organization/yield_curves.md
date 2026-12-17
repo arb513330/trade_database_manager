@@ -1,9 +1,8 @@
 # DATA ORGANIZATION - YIELD CURVES
 
-Yield-curve storage uses three tables:
+Yield-curve storage uses two tables:
 
 - `yield_curves`: curve metadata (`code`, country/currency, type, source, timezone, lifecycle fields).
-- `yield_curve_nodes`: tenor catalog per curve (`curve_id`, `tenor_code`, ordering/day or month tenor dimensions).
 - `tseries.yield_curve_points` (schema name configurable): time-series points keyed by
   `(observed_at, curve_id, tenor_code, source)`.
 
