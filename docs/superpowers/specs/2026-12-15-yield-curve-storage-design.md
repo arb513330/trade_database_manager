@@ -99,15 +99,6 @@ CREATE TABLE public.yield_curves (
     updated_at            TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT localtimestamp
 );
 
-CREATE TABLE public.yield_curve_nodes (
-    curve_id              BIGINT NOT NULL REFERENCES public.yield_curves(curve_id),
-    node_order            INTEGER NOT NULL,
-    tenor_code            TEXT NOT NULL,
-    tenor_days            INTEGER,
-    tenor_months          INTEGER,
-    PRIMARY KEY (curve_id, tenor_code)
-);
-
 CREATE TABLE tseries.yield_curve_points (
     observed_at           TIMESTAMP WITHOUT TIME ZONE NOT NULL,
     curve_id              BIGINT NOT NULL,
@@ -162,8 +153,8 @@ queries.
 `tenor_code` is the provider-independent label. `tenor_days` is an approximate
 normalized ordering/filter field; it is not used for exact maturity
 interpolation. Curves whose instruments have date-specific maturities must
-either use a canonical tenor convention documented in `yield_curve_nodes` or
-store the actual maturity date in a future additive column/table.
+either use a canonical tenor convention or store the actual maturity date in a
+future additive column/table.
 
 ### Values and timestamps
 
@@ -232,10 +223,6 @@ class YieldCurveManager:
     ) -> int: ...
 
     def list_curves(self, **filters) -> pd.DataFrame: ...
-
-    def upsert_nodes(
-        self, curve: int | str, nodes: pd.DataFrame
-    ) -> int: ...
 
     def upsert_points(
         self,

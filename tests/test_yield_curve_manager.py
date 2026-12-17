@@ -8,7 +8,6 @@ from trade_database_manager.manager.yield_curve.typedefs import (
     CurveType,
     IssuerType,
     ObservationQuality,
-    YieldCurveNode,
     YieldCurveDefinition,
     normalize_local_naive,
     normalize_yield_values,
@@ -206,12 +205,6 @@ def test_curve_definition_rejects_missing_required_text(curve_definition, field,
         YieldCurveDefinition(**{**curve_definition.__dict__, field: value})
 
 
-@pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])
-def test_curve_node_rejects_missing_tenor(value):
-    with pytest.raises(ValueError, match="tenor_code"):
-        YieldCurveNode(node_order=0, tenor_code=value)
-
-
 def test_normalize_yield_values_uses_decimal_storage():
     values = pd.Series([4.25, 0.0425, -1.5])
     assert normalize_yield_values(values).tolist() == [4.25, 0.0425, -1.5]
@@ -233,11 +226,6 @@ def test_validate_curve_point_frame_requires_canonical_columns():
         )
 
 
-def test_yield_curve_node_normalizes_tenor_code():
-    node = YieldCurveNode(node_order=0, tenor_code=" 1y ")
-    assert node.tenor_code == "1Y"
-
-
 def test_normalize_local_naive_preserves_wall_clock_time():
     aware = pd.Timestamp("2026-12-15 09:30:00", tz="America/New_York")
     assert normalize_local_naive(aware).tzinfo is None
@@ -248,14 +236,14 @@ def test_observation_quality_is_constrained_label():
     assert ObservationQuality.ACTUAL.value == "ACTUAL"
 
 
-def test_initialize_creates_exact_three_tables(yield_curve_manager):
+def test_initialize_creates_curve_and_point_tables_without_node_catalog(yield_curve_manager):
     manager, fake_sql, fake_timescale = yield_curve_manager
 
     manager.initialize()
 
     ddl_sql = "\n".join(str(statement) for statement, _ in fake_sql.executed_statements)
     assert "yield_curves" in ddl_sql
-    assert "yield_curve_nodes" in ddl_sql
+    assert "yield_curve_nodes" not in ddl_sql
     fake_timescale.create_table.assert_called_once_with(
         table_name="yield_curve_points",
         columns=[
@@ -291,41 +279,6 @@ def test_create_curve_does_not_replace_existing_code(yield_curve_manager, curve_
 
     with pytest.raises(ValueError, match="already exists"):
         manager.create_curve(curve_definition)
-
-
-def test_upsert_curve_invalidates_curve_code_cache(yield_curve_manager, curve_definition):
-    manager, fake_sql, _ = yield_curve_manager
-    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR"}])
-
-    assert manager._resolve_curve_id("US_TREASURY_PAR") == 7
-    assert len(fake_sql.read_data_calls) == 1
-
-    updated = YieldCurveDefinition(
-        **{
-            **curve_definition.__dict__,
-            "name": "US Treasury Par Updated",
-        }
-    )
-    manager.upsert_curve(updated)
-    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 8, "code": "US_TREASURY_PAR"}])
-
-    assert manager._resolve_curve_id("US_TREASURY_PAR") == 8
-    assert len(fake_sql.read_data_calls) == 2
-
-
-def test_upsert_nodes_resolves_curve_code(yield_curve_manager):
-    manager, fake_sql, _ = yield_curve_manager
-    fake_sql.read_data_return = pd.DataFrame([{"curve_id": 7, "code": "US_TREASURY_PAR"}])
-    nodes = pd.DataFrame(
-        [{"node_order": 0, "tenor_days": 365}, {"node_order": 1, "tenor_days": 730}],
-        index=pd.Index(["1Y", "2Y"], name="tenor_code"),
-    )
-
-    inserted = manager.upsert_nodes("US_TREASURY_PAR", nodes)
-
-    assert inserted == 2
-    assert len(fake_sql.read_data_calls) == 1
-    assert fake_sql.read_data_calls[0]["filter_fields"] == {"code": ["US_TREASURY_PAR"]}
 
 
 def valid_points(**overrides):
@@ -444,15 +397,6 @@ def test_upsert_points_requires_zone_metadata_for_aware_observations(yield_curve
     with pytest.raises(ValueError, match="timezone"):
         manager.upsert_points("US_TREASURY_PAR", valid_points(observed_at=pd.Timestamp("2026-12-15", tz="UTC")))
     assert not fake_timescale.insert_calls
-
-
-@pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])
-def test_upsert_nodes_rejects_missing_tenor(yield_curve_manager, value):
-    manager, fake_sql, _ = yield_curve_manager
-    fake_sql.read_data_return = _curve_records_with_source()
-    with pytest.raises(ValueError, match="tenor_code"):
-        manager.upsert_nodes("US_TREASURY_PAR", pd.DataFrame([{"node_order": 0, "tenor_code": value}]))
-    assert not fake_sql.insert_calls
 
 
 @pytest.mark.parametrize("value", [None, pd.NA, np.nan, "", "  "])

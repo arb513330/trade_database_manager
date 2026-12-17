@@ -33,7 +33,7 @@
 ## File Structure
 
 - `manager/yield_curve/typedefs.py`: yield-curve enums, definition/node/point contracts, and DataFrame shape validation.
-- `manager/yield_curve/yield_curve_timescale.py`: schema initialization, metadata CRUD, node management, point upserts, and reads.
+- `manager/yield_curve/yield_curve_timescale.py`: schema initialization, metadata CRUD, point upserts, and reads.
 - `manager/yield_curve/__init__.py`: package export.
 - `manager/__init__.py`: public package export.
 - `core/timescale/timescalemanager.py`: non-key `NOT NULL` support plus one reusable strict-snapshot query helper.
@@ -50,7 +50,7 @@
 
 **Interfaces:**
 - Consumes: Python/Pandas types only.
-- Produces: `CurveType`, `IssuerType`, `ObservationQuality`, `YieldCurveDefinition`, `YieldCurveNode`, `validate_curve_point_frame(df)`, `normalize_local_naive(value)`, and `normalize_yield_values(values)`.
+- Produces: `CurveType`, `IssuerType`, `ObservationQuality`, `YieldCurveDefinition`, `validate_curve_point_frame(df)`, `normalize_local_naive(value)`, and `normalize_yield_values(values)`.
 
 - [ ] **Step 1: Write tests for the public domain contracts**
 
@@ -87,7 +87,7 @@ Expected: FAIL during import because `trade_database_manager.manager.yield_curve
 
 - [ ] **Step 3: Implement the contracts in `typedefs.py`**
 
-Implement the exact produced types and functions. Use frozen dataclasses for definition/node values, `str, Enum` for constrained labels, uppercase/strip normalization in `__post_init__`, and validation that country/currency codes have the documented lengths. `normalize_yield_values()` validates numeric/non-null input and returns the supplied decimal values unchanged. `validate_curve_point_frame()` requires `observed_at`, `tenor_code`, and `yield_value`, rejects null key/value cells, and returns a copy. `normalize_local_naive()` removes a timezone without converting the wall-clock value.
+Implement the exact produced types and functions. Use a frozen dataclass for curve definitions, `str, Enum` for constrained labels, uppercase/strip normalization in `__post_init__`, and validation that country/currency codes have the documented lengths. `normalize_yield_values()` validates numeric/non-null input and returns the supplied decimal values unchanged. `validate_curve_point_frame()` requires `observed_at`, `tenor_code`, and `yield_value`, rejects null key/value cells, and returns a copy. `normalize_local_naive()` removes a timezone without converting the wall-clock value.
 
 - [ ] **Step 4: Run the domain tests**
 
@@ -210,18 +210,16 @@ git commit -m "feat: extend timescale table and snapshot reads" -m "Co-authored-
   - `YieldCurveManager.create_curve(definition: YieldCurveDefinition) -> int`
   - `YieldCurveManager.upsert_curve(definition: YieldCurveDefinition) -> int`
   - `YieldCurveManager.list_curves(**filters) -> pd.DataFrame`
-  - `YieldCurveManager.upsert_nodes(curve: int | str, nodes: pd.DataFrame) -> int`
 
 - [ ] **Step 1: Write failing initialization and metadata tests**
 
 Use mocked `SqlManager` and `TimescaleManager` instances injected by monkeypatching the module-level constructors before singleton access:
 
 ```python
-def test_initialize_creates_exact_three_tables(yield_curve_manager, fake_sql, fake_timescale):
+def test_initialize_creates_curve_and_point_tables(yield_curve_manager, fake_sql, fake_timescale):
     yield_curve_manager.initialize()
     sql = "\n".join(fake_sql.executed_sql)
     assert "yield_curves" in sql
-    assert "yield_curve_nodes" in sql
     fake_timescale.create_table.assert_called_once_with(
         table_name="yield_curve_points",
         columns=[
@@ -261,17 +259,17 @@ Expected: FAIL because `YieldCurveManager` does not exist.
 
 - [ ] **Step 3: Implement idempotent schema initialization**
 
-Create `yield_curves` and `yield_curve_nodes` with parameterless `CREATE TABLE IF NOT EXISTS` DDL through `SqlManager.engine.begin()`. Use a PostgreSQL identity `curve_id`, a unique `code`, and a composite node primary key. Create the point hypertable through `TimescaleManager.create_table()` using the exact call pinned by the test, then create the curve/time and curve/tenor/time indexes through `TimescaleManager.ensure_index()`.
+Create `yield_curves` with parameterless `CREATE TABLE IF NOT EXISTS` DDL through `SqlManager.engine.begin()`. Use a PostgreSQL identity `curve_id` and a unique `code`. Create the point hypertable through `TimescaleManager.create_table()` using the exact call pinned by the test, then create the curve/time and curve/tenor/time indexes through `TimescaleManager.ensure_index()`.
 
 - [ ] **Step 4: Implement metadata CRUD and curve resolution**
 
-Implement the exact public signatures. `create_curve()` performs a plain PostgreSQL insert and translates a unique-key conflict into `ValueError("<code> already exists")`. `upsert_curve()` uses SQLAlchemy `postgresql.insert(yield_curves)` with `ON CONFLICT (code) DO UPDATE` and `RETURNING yield_curves.curve_id`. Execute both through `SqlManager.engine.begin()` because `curve_id` is database-generated and `SqlManager.insert()` is index-name driven. Use ordinary `SqlManager.insert()` for `yield_curve_nodes`, whose composite primary key is supplied in the DataFrame index. Cache code-to-ID lookups in one dictionary; invalidate the cache after `create_curve()` or `upsert_curve()`. Resolve a sequence in one batched `SqlManager.read_data()` call.
+Implement the exact public signatures. `create_curve()` performs a plain PostgreSQL insert and translates a unique-key conflict into `ValueError("<code> already exists")`. `upsert_curve()` uses SQLAlchemy `postgresql.insert(yield_curves)` with `ON CONFLICT (code) DO UPDATE` and `RETURNING yield_curves.curve_id`. Execute both through `SqlManager.engine.begin()` because `curve_id` is database-generated and `SqlManager.insert()` is index-name driven. Resolve curve codes in batches using `SqlManager.read_data()`.
 
 - [ ] **Step 5: Run metadata and schema tests**
 
 Run: `python -m pytest tests/test_yield_curve_manager.py -q`
 
-Expected: PASS for schema calls, curve insert/upsert, source defaults, cache invalidation, and node writes.
+Expected: PASS for schema calls, curve insert/upsert, and source defaults.
 
 - [ ] **Step 6: Commit schema and metadata support**
 
@@ -457,7 +455,7 @@ Export `YieldCurveManager` from `manager/yield_curve/__init__.py` and `manager/_
 
 - [ ] **Step 4: Write the data-organization guide**
 
-Document the three tables, decimal storage convention (`0.0425` for 4.25%), local wall-clock timestamps, curve-code examples, source fallback rule, correction replacement behavior, strict-snapshot behavior, and one read/upsert example for a US Treasury curve and one example for a AAA corporate curve.
+Document the two tables, decimal storage convention (`0.0425` for 4.25%), local wall-clock timestamps, curve-code examples, source fallback rule, correction replacement behavior, strict-snapshot behavior, and one read/upsert example for a US Treasury curve and one example for a AAA corporate curve.
 
 - [ ] **Step 5: Add an opt-in database integration test**
 

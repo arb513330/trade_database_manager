@@ -90,19 +90,6 @@ class YieldCurveDefinition:
             raise ValueError("currency must be exactly 3 characters")
 
 
-@dataclass(frozen=True)
-class YieldCurveNode:
-    node_order: int
-    tenor_code: str
-    tenor_days: int | None = None
-    tenor_months: int | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "tenor_code", _required_text(self.tenor_code, "tenor_code").upper())
-        if self.node_order < 0:
-            raise ValueError("node_order must be non-negative")
-
-
 def normalize_local_naive(value):
     if value is None:
         return None
