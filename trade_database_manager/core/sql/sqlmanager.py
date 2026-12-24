@@ -31,7 +31,7 @@ from sqlalchemy.types import TypeEngine
 
 from ...config import CONFIG
 from ..typedefs import FILTERFIELD_TYPE, QUERYFIELD_TYPE
-from .utils import infer_sql_type
+from .utils import infer_sql_type, reflected_column_types
 
 
 _MAX_SQL_PARAMS = 65534  # psycopg hard limit is 65535; leave 1 for safety
@@ -186,12 +186,14 @@ class SqlManager:
         if_exists: Literal["replace", "append"] = "append"
         new_table = not self.inspector.has_table(table_name)
         method = partial(_insert_on_conflict_update, indexes=df.index.names) if upsert and not new_table else None
+        dtype = None if new_table else reflected_column_types(self.engine, table_name, df)
         num_rows = df.to_sql(
             table_name,
             self.engine,
             if_exists=if_exists,
             index=True,
             index_label=df.index.names,
+            dtype=dtype,
             method=method,
             chunksize=chunksize,
         )

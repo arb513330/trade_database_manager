@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.dialects.postgresql import insert
 
 from ...config import CONFIG
+from ..sql.utils import reflected_column_types
 from .utils import infer_timescale_type, normalize_timescale_interval, translate_agg_func
 
 
@@ -103,17 +104,19 @@ class TimescaleManager:
 
     @staticmethod
     def _normalize_scalar(value):
+        if value is None:
+            return None
+        try:
+            if pd.isna(value):
+                return None
+        except (TypeError, ValueError):
+            pass
         if isinstance(value, (np.integer, np.floating, np.bool_)):
             return value.item()
         if isinstance(value, pd.Timestamp):
             return value.to_pydatetime()
         if isinstance(value, np.datetime64):
             return pd.Timestamp(value).to_pydatetime()
-        try:
-            if value is not None and pd.isna(value):
-                return None
-        except (TypeError, ValueError):
-            pass
         return value
 
     def _build_where(
@@ -422,12 +425,14 @@ class TimescaleManager:
             return self._insert_large_dataframe_via_copy(table_name, df, designated_timestamp, conflict_columns)
 
         method = partial(_insert_on_conflict_update, indexes=conflict_columns)
+        dtype = reflected_column_types(self._engine, table_name, df, schema=self._schema)
         df.to_sql(
             table_name,
             self._engine,
             schema=self._schema,
             if_exists="append",
             index=False,
+            dtype=dtype,
             method=method,
             chunksize=2048,
         )
