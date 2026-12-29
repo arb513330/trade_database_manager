@@ -156,6 +156,19 @@ class SqlManager:
         index = Index(index_name, *columns, unique=unique)
         index.create(bind=self.engine)
 
+    @staticmethod
+    def _estimate_insert_chunk_size(df: pd.DataFrame, chunksize: int) -> int:
+        """Reduce the insert batch size when wide values would exceed the SQL size budget."""
+        if df.empty or chunksize <= 1:
+            return chunksize
+
+        largest_row_bytes = max(
+            sum(_estimate_sql_literal_bytes(value) for value in row)
+            for row in df.itertuples(index=False, name=None)
+        )
+        byte_limited_chunksize = max(1, _MAX_SQL_LITERAL_BYTES // max(1, largest_row_bytes))
+        return max(1, min(chunksize, byte_limited_chunksize))
+
     def insert(
         self,
         table_name: str,
@@ -178,7 +191,8 @@ class SqlManager:
         :type other_unique_index_columns: Sequence[str]
         :param other_non_unique_index_columns: Other columns to add non-unique indexes to. Defaults to an empty sequence.
         :type other_non_unique_index_columns: Sequence[str]
-        :param chunksize: The number of rows to insert at a time. Defaults to 2048.
+        :param chunksize: Maximum number of rows to insert at a time. The batch size is automatically
+            reduced when rows are too large for a single SQL statement. Defaults to 2048.
         :type chunksize: int
         :return: The number of rows inserted.
         :rtype: int
@@ -187,6 +201,7 @@ class SqlManager:
         new_table = not self.inspector.has_table(table_name)
         method = partial(_insert_on_conflict_update, indexes=df.index.names) if upsert and not new_table else None
         dtype = None if new_table else reflected_column_types(self.engine, table_name, df)
+        effective_chunksize = self._estimate_insert_chunk_size(df, chunksize)
         num_rows = df.to_sql(
             table_name,
             self.engine,
@@ -195,7 +210,7 @@ class SqlManager:
             index_label=df.index.names,
             dtype=dtype,
             method=method,
-            chunksize=chunksize,
+            chunksize=effective_chunksize,
         )
         if new_table:
             self.add_index(table_name, df.index.names, unique=True)
