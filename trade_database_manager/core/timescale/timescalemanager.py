@@ -7,7 +7,7 @@ import importlib.util
 import re
 import warnings
 from collections.abc import Container, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
@@ -22,6 +22,30 @@ from .utils import infer_timescale_type, normalize_timescale_interval, translate
 
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _sql_interval(value: timedelta) -> str:
+    if not isinstance(value, timedelta) or value <= timedelta(0):
+        raise ValueError("interval must be a positive timedelta")
+
+    total_microseconds = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+    parts = []
+    for unit, size in (
+        ("day", 86_400_000_000),
+        ("hour", 3_600_000_000),
+        ("minute", 60_000_000),
+        ("second", 1_000_000),
+        ("microsecond", 1),
+    ):
+        count, total_microseconds = divmod(total_microseconds, size)
+        if count:
+            parts.append(f"{count} {unit if count == 1 else unit + 's'}")
+
+    return f"INTERVAL {_sql_literal(' '.join(parts))}"
 
 
 def _check_identifier(name: str) -> None:
@@ -230,6 +254,11 @@ class TimescaleManager:
         symbol_columns: list[str] = None,
         indexed_columns: list[str] = None,
         not_null_columns: Sequence[str] = (),
+        chunk_time_interval: timedelta | None = None,
+        compression_segment_by: Sequence[str] | None = None,
+        compression_order_by: Sequence[tuple[str, str]] | None = None,
+        compression_after: timedelta | None = None,
+        compression_schedule_interval: timedelta | None = None,
     ) -> None:
         _check_identifier(table_name)
         _check_identifier(designated_timestamp)
@@ -242,6 +271,43 @@ class TimescaleManager:
         key_cols = list(dict.fromkeys([designated_timestamp] + list(dedup_keys or [])))
         for column in dedup_keys or []:
             _check_identifier(column)
+
+        chunk_interval_sql = _sql_interval(chunk_time_interval) if chunk_time_interval is not None else None
+
+        normalized_segment_by = None
+        if compression_segment_by is not None:
+            normalized_segment_by = list(compression_segment_by)
+            for column in normalized_segment_by:
+                _check_identifier(column)
+                if column not in column_names:
+                    raise ValueError(f"compression segment column {column!r} not in table columns")
+
+        normalized_order_by = None
+        if compression_order_by is not None:
+            normalized_order_by = []
+            for column, direction in compression_order_by:
+                _check_identifier(column)
+                if column not in column_names:
+                    raise ValueError(f"compression order column {column!r} not in table columns")
+                normalized_direction = str(direction).upper()
+                if normalized_direction not in {"ASC", "DESC"}:
+                    raise ValueError(f"invalid compression order direction {direction!r}")
+                normalized_order_by.append((column, normalized_direction))
+            if not normalized_order_by:
+                raise ValueError("compression_order_by must not be empty")
+
+        if compression_schedule_interval is not None and compression_after is None:
+            raise ValueError("compression_schedule_interval requires compression_after")
+
+        compression_after_sql = _sql_interval(compression_after) if compression_after is not None else None
+        schedule_interval = (
+            compression_schedule_interval
+            if compression_schedule_interval is not None
+            else timedelta(days=1)
+        )
+        compression_schedule_sql = (
+            _sql_interval(schedule_interval) if compression_after is not None else None
+        )
         if isinstance(not_null_columns, str):
             explicit_not_null = {not_null_columns}
         else:
@@ -267,11 +333,14 @@ class TimescaleManager:
         sql += f",\n    PRIMARY KEY ({primary_key})\n)"
         self._execute(sql)
 
-        hypertable_sql = (
-            f'SELECT create_hypertable(\'"{self._schema}"."{table_name}"\', '
-            f"'{designated_timestamp}', if_not_exists => TRUE)"
-        )
-        self._execute(hypertable_sql)
+        hypertable_args = [
+            _sql_literal(self._q(table_name)),
+            _sql_literal(designated_timestamp),
+        ]
+        if chunk_interval_sql is not None:
+            hypertable_args.append(f"chunk_time_interval => {chunk_interval_sql}")
+        hypertable_args.append("if_not_exists => TRUE")
+        self._execute(f"SELECT create_hypertable({', '.join(hypertable_args)})")
 
         for column in set(symbol_columns or []) | set(indexed_columns or []):
             _check_identifier(column)
@@ -283,6 +352,39 @@ class TimescaleManager:
                 table_name,
                 ["full_symbol", designated_timestamp],
                 order_by={"full_symbol": "ASC", designated_timestamp: "DESC"},
+            )
+
+        has_compression_config = (
+            normalized_segment_by is not None
+            or normalized_order_by is not None
+            or compression_after is not None
+        )
+        if has_compression_config:
+            columnstore_options = ["timescaledb.enable_columnstore = true"]
+            if normalized_segment_by is not None:
+                segment_by_value = ", ".join(normalized_segment_by)
+                columnstore_options.append(
+                    f"timescaledb.compress_segmentby = {_sql_literal(segment_by_value)}"
+                )
+            if normalized_order_by is not None:
+                order_by_value = ", ".join(
+                    f"{self._col(column)} {direction}" for column, direction in normalized_order_by
+                )
+                columnstore_options.append(
+                    f"timescaledb.compress_orderby = {_sql_literal(order_by_value)}"
+                )
+
+            self._execute(
+                f"ALTER TABLE {self._q(table_name)} SET ({', '.join(columnstore_options)})"
+            )
+
+        if compression_after is not None:
+            self._execute(
+                "CALL add_columnstore_policy("
+                f"{_sql_literal(self._q(table_name))}::regclass, "
+                f"after => {compression_after_sql}, "
+                f"schedule_interval => {compression_schedule_sql}, "
+                "if_not_exists => true)"
             )
 
     def add_columns(self, table_name: str, columns: Sequence[tuple[str, type]]) -> None:

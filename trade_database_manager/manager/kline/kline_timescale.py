@@ -4,6 +4,7 @@
 # @Purpose : K-line data management on TimescaleDB
 
 from collections.abc import Sequence
+from datetime import timedelta
 
 import pandas as pd
 
@@ -28,6 +29,36 @@ KLINE_TYPE_EXTRA_COLUMNS = {
     "FUT": [("open_interest", float)],
     "OPT": [("open_interest", float)],
 }
+
+# Scale chunk duration with bar frequency so each rowstore/columnstore chunk
+# contains a similar number of bars per symbol. The slowest intervals are
+# capped at 52 weeks (364 days).
+KLINE_CHUNK_INTERVALS = {
+    Interval.MIN01: timedelta(days=7),
+    Interval.MIN05: timedelta(days=35),
+    Interval.MIN15: timedelta(days=105),
+    Interval.MIN30: timedelta(days=210),
+    Interval.HOUR01: timedelta(days=364),
+    Interval.HOUR04: timedelta(days=364),
+    Interval.DAY: timedelta(days=364),
+    Interval.WEEK: timedelta(days=364),
+    Interval.MONTH: timedelta(days=364),
+}
+
+# Keep a conservative recent window in rowstore before moving old chunks to
+# the columnstore.
+KLINE_COMPRESSION_AFTER = {
+    Interval.MIN01: timedelta(days=90),
+    Interval.MIN05: timedelta(days=90),
+    Interval.MIN15: timedelta(days=180),
+    Interval.MIN30: timedelta(days=180),
+    Interval.HOUR01: timedelta(days=365),
+    Interval.HOUR04: timedelta(days=365),
+    Interval.DAY: timedelta(days=365),
+    Interval.WEEK: timedelta(days=365),
+    Interval.MONTH: timedelta(days=365),
+}
+KLINE_COMPRESSION_SCHEDULE_INTERVAL = timedelta(days=1)
 
 
 class KLineManager:
@@ -57,6 +88,20 @@ class KLineManager:
         return "MONTH" if interval.value < Interval.DAY.value else "YEAR"
 
     @staticmethod
+    def _chunk_time_interval(interval: Interval) -> timedelta:
+        try:
+            return KLINE_CHUNK_INTERVALS[interval]
+        except KeyError as exc:
+            raise ValueError(f"Unsupported K-line interval: {interval!r}") from exc
+
+    @staticmethod
+    def _compression_after(interval: Interval) -> timedelta:
+        try:
+            return KLINE_COMPRESSION_AFTER[interval]
+        except KeyError as exc:
+            raise ValueError(f"Unsupported K-line interval: {interval!r}") from exc
+
+    @staticmethod
     def _table_name(inst_type: str, interval: Interval) -> str:
         return f"{inst_type}_{interval.name}"
 
@@ -72,7 +117,15 @@ class KLineManager:
         additional_fields: Sequence[tuple[str, type]] = (),
     ):
         columns = self._base_columns(inst_type, interval) + list(additional_fields)
-        self._core.create_table(self._table_name(inst_type, interval), fields=columns)
+        self._core.create_table(
+            self._table_name(inst_type, interval),
+            fields=columns,
+            chunk_time_interval=self._chunk_time_interval(interval),
+            compression_segment_by=["full_symbol"],
+            compression_order_by=[("timestamp", "DESC")],
+            compression_after=self._compression_after(interval),
+            compression_schedule_interval=KLINE_COMPRESSION_SCHEDULE_INTERVAL,
+        )
 
     def table_exists(self, inst_type: str, interval: Interval) -> bool:
         """Return whether the kline table for ``inst_type`` and ``interval`` exists."""

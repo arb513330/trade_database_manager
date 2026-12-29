@@ -4,6 +4,7 @@
 # @Purpose : Base class for interval-based time-series data management
 
 from collections.abc import Sequence
+from datetime import timedelta
 
 import pandas as pd
 
@@ -35,6 +36,11 @@ class IntervalTimeSeriesManager:
         self,
         table_name: str,
         fields: Sequence[tuple[str, type]],
+        chunk_time_interval: timedelta | None = None,
+        compression_segment_by: Sequence[str] | None = None,
+        compression_order_by: Sequence[tuple[str, str]] | None = None,
+        compression_after: timedelta | None = None,
+        compression_schedule_interval: timedelta | None = None,
     ):
         key_cols = [("timestamp", pd.Timestamp), ("full_symbol", str)]
         columns = key_cols + [f for f in fields if f[0] not in {"timestamp", "full_symbol"}]
@@ -45,6 +51,11 @@ class IntervalTimeSeriesManager:
             dedup_keys=["timestamp", "full_symbol"],
             symbol_columns=["full_symbol"],
             indexed_columns=["full_symbol"],
+            chunk_time_interval=chunk_time_interval,
+            compression_segment_by=compression_segment_by,
+            compression_order_by=compression_order_by,
+            compression_after=compression_after,
+            compression_schedule_interval=compression_schedule_interval,
         )
 
     def add_columns(self, table_name: str, fields: Sequence[tuple[str, type]]) -> None:
